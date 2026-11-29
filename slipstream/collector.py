@@ -973,7 +973,7 @@ class BenchCollector:
         total = len(sampled)
         attempted = 0
         completed = 0
-        failed = False
+        failed = no_scores = False
         for idx, row in enumerate(sampled):
             if max_commits is not None and attempted >= max_commits:
                 break
@@ -1022,15 +1022,21 @@ class BenchCollector:
                             failed = True
                             continue
                         self.output.finish(f"OK ({int(time.time() - t0)}s)")
-                    self.bench_at_root(engine, dict(row), run_root)
+                    outcome = self.bench_at_root(engine, dict(row), run_root)
                     completed += 1
+                    if outcome_status(outcome) == "failed":
+                        no_scores = True
             except AdmissionStopped as exc:
                 self._log(f"  {exc.reason.value}: {exc}")
                 return CollectionResult(completed, reason=exc.reason)
             if should_stop():
                 return CollectionResult(completed, reason=StopReason.SHUTDOWN)
+        errors = [
+            *(["provisioning failed"] if failed else []),
+            *(["a commit produced no scores"] if no_scores else []),
+        ]
         return CollectionResult(
             completed,
-            "provisioning failed" if failed else None,
-            StopReason.FAILURE if failed else StopReason.COMPLETE,
+            "; ".join(errors) or None,
+            StopReason.FAILURE if errors else StopReason.COMPLETE,
         )

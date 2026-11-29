@@ -267,6 +267,22 @@ class TestMachineLockInCollect:
         assert MachineLock("peer", c.lock.path).try_acquire()
         assert c.store.get_status("v8", config.platform, 100) == "failed"
 
+    def test_a_commit_without_scores_is_an_error(self, config, tmp_path, monkeypatch):
+        from slipstream.admission import StopReason
+        from slipstream.collector import BenchOutcome
+
+        c = self._collector(config, tmp_path, monkeypatch)
+        monkeypatch.setattr(c, "_run_benchmarks", lambda *a, **k: BenchOutcome(0, 1, 0))
+        result = c.collect("v8", 99, 100)
+        assert result.benched == 1
+        assert result.error == "a commit produced no scores"
+        assert result.reason == StopReason.FAILURE
+
+    def test_a_failed_build_is_an_error(self, config, tmp_path, monkeypatch):
+        c = self._collector(config, tmp_path, monkeypatch)
+        monkeypatch.setattr(c, "_provision", lambda *a, **k: None)
+        assert c.collect("v8", 99, 100).error == "provisioning failed"
+
     def test_released_when_the_build_fails(self, config, tmp_path, monkeypatch):
         from slipstream.lock import MachineLock
 
