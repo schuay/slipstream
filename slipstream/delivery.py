@@ -21,6 +21,7 @@ from .delivery_sources import (
 )
 from .delivery_targets import open_session, target_identity
 from .durability import FileLock, target_lock_path
+from .uptime import Monitor
 
 
 class Coordinator:
@@ -397,10 +398,14 @@ class Coordinator:
                     f"target={identity} cleanup elapsed={time.monotonic() - before:.3f}s"
                 )
 
-    def run(self, *, once=False):
+    def run(self, *, once=False, health=None):
+        health = health or Monitor(None, self.log)
         with self.ownership():
             while not self.should_stop():
                 self.cycle()
+                health.result(
+                    "deliver", not self.errors, "; ".join(map(str, self.errors))
+                )
                 if once:
                     return not self.errors
                 if self.acknowledged_units:

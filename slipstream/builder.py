@@ -56,6 +56,7 @@ from .resolve import (
     IdentityResolver,
     Resolver,
 )
+from .uptime import Monitor
 
 # A stalled engine still retries, or the guard against a permanent burn becomes
 # a permanent stall. Each attempt is a full checkout, sync and compile holding
@@ -469,6 +470,7 @@ class Builder:
         verbose: bool = False,
         log: Callable[[str], None] | None = None,
         interval_secs: float = DEFAULT_INTERVAL_SECS,
+        health: Monitor | None = None,
     ):
         self.cfg = cfg
         self.bus = bus
@@ -488,6 +490,7 @@ class Builder:
         self.lock = MachineLock("build")
         self.policy = Policy(cfg)
         self.log = log or (lambda msg: None)
+        self.health = health or Monitor(None, self.log)
         self.identity = {"bot": cfg.bot_name, **host.identity()}
         self._resolvers: dict[str, Resolver] = {}
         self._backlogs: dict[str, tuple[CommitKey, list[CommitKey]] | str] = {}
@@ -1263,6 +1266,7 @@ class Builder:
                         result = self.build_one(name)
                     except FetchError:
                         self.log(warning(f"{name}: skipping until fetch succeeds"))
+                        self.health.result(name, False, "fetch failed")
                         continue
                     except (
                         BuildError,
@@ -1279,6 +1283,7 @@ class Builder:
                         # them may take the working engines down too.
                         self.store.conn.rollback()
                         self.log(error(f"{name}: {e}"))
+                        self.health.result(name, False, str(e))
                         # The operation ended, even if its bookkeeping could
                         # not be committed. Clear stale in-flight state and
                         # expose the error.
@@ -1295,8 +1300,13 @@ class Builder:
                     jobs += 1
                     in_hold += 1
                     if result.published:
+                        self.health.result(name, True)
                         published += 1
                         rotation.append(name)
+                    elif result.failed_kind:
+                        self.health.result(
+                            name, False, f"{result.failed_kind} failed at {result.key}"
+                        )
             finally:
                 self.lock.release()
         return published

@@ -86,6 +86,41 @@ class PushConfig:
     targets: list[PushTarget]
 
 
+UPTIME_SERVICES = ("bench", "build", "transfer", "deliver", "archive")
+
+
+@dataclass
+class UptimeConfig:
+    """An Uptime Kuma push URL per daemon; a daemon without one pushes nothing."""
+
+    heartbeat_seconds: float = 600.0
+    bench: str | None = None
+    build: str | None = None
+    transfer: str | None = None
+    deliver: str | None = None
+    archive: str | None = None
+
+    def __post_init__(self):
+        import math
+        from urllib.parse import urlsplit
+
+        value = self.heartbeat_seconds
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or not math.isfinite(value)
+            or value <= 0
+        ):
+            raise ValueError("[uptime] heartbeat_seconds must be positive and finite")
+        for name in UPTIME_SERVICES:
+            url = getattr(self, name)
+            if url is not None and (
+                not isinstance(url, str)
+                or urlsplit(url).scheme not in ("http", "https")
+            ):
+                raise ValueError(f"[uptime] {name} must be an http(s) URL")
+
+
 @dataclass
 class DeliveryConfig:
     local: bool = True
@@ -493,6 +528,7 @@ _TOP_LEVEL_KEYS = (
     "build",
     "bench",
     "delivery",
+    "uptime",
 )
 _ENGINE_KEYS = ("src_dir", "build_cmd", "sync_cmd", "gn_args", "run_set")
 _BENCHMARK_KEYS = ("dir",)
@@ -558,6 +594,7 @@ class Config:
     # CPU architecture of this host, e.g. "arm64". Keys scores and processing
     # state in the store; it is a host property, not a user setting.
     delivery: DeliveryConfig = field(default_factory=DeliveryConfig)
+    uptime: UptimeConfig = field(default_factory=UptimeConfig)
     platform: str = field(default_factory=_platform.machine)
     # Origin for local executable hooks; not a TOML setting.
     config_path: Path | None = None
@@ -822,6 +859,10 @@ def load_config(user_config_path: Path | None = None) -> Config:
     delivery_cfg = DeliveryConfig(**delivery_data)
     validate_delivery_identities(push_cfg, relays)
 
+    uptime_data = user.get("uptime", {})
+    _reject_unknown(uptime_data, UptimeConfig.__dataclass_fields__, "[uptime]")
+    uptime_cfg = UptimeConfig(**uptime_data)
+
     cfg = Config(
         config_path=path.absolute(),
         out_dir=out_dir,
@@ -837,6 +878,7 @@ def load_config(user_config_path: Path | None = None) -> Config:
         build=build_cfg,
         bench=bench_cfg,
         delivery=delivery_cfg,
+        uptime=uptime_cfg,
     )
     validate_release_after(cfg)
     return cfg

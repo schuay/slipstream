@@ -28,6 +28,7 @@ from .models import CommitKey
 from .notifications import Subscriptions, WorkSchedule
 from .remote import SSH_OPTIONS, quote_remote
 from .retention import CAP_REFUSAL, Policy
+from .uptime import Monitor
 
 
 TRANSFER_VERSION = 2
@@ -437,8 +438,9 @@ def serve(
 
 
 class Coordinator:
-    def __init__(self, cfg, log=print):
+    def __init__(self, cfg, log=print, *, health=None):
         self.cfg, self.log = cfg, log
+        self.health = health or Monitor(None, log)
         self.local = BusProtocol(cfg.bus.root)
         ready = self.local.ready()
         self.local.expected_uuid = ready["uuid"]
@@ -706,9 +708,15 @@ class Coordinator:
                         records[engine] = read(self.path(engine))
                         if records[engine].get("conflict"):
                             self.failed.add(engine)
+                            self.health.result(
+                                engine,
+                                False,
+                                records[engine].get("last_error") or "conflict",
+                            )
                     except BusError as exc:
                         self.log(error(f"{engine}: {exc}"))
                         self.failed.add(engine)
+                        self.health.result(engine, False, str(exc))
                 # --once freezes every upper bound before delivering any work.
                 if once:
                     for engine in records:
@@ -751,6 +759,7 @@ class Coordinator:
                                     )
                                     continue
                                 more = self.step(engine, record, once=once)
+                            self.health.result(engine, True)
                             progressed |= more
                             schedule.finished(
                                 engine,
@@ -775,6 +784,7 @@ class Coordinator:
                             if isinstance(exc, BusError):
                                 record["conflict"] = True
                                 self.failed.add(engine)
+                            self.health.result(engine, False, str(exc))
                             self.save_failure(engine, record)
                             if not repeated:
                                 self.log(error(f"{engine}: {exc}"))

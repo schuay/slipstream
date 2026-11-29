@@ -45,6 +45,7 @@ from .durability import atomic_write
 from .models import CommitKey
 from .retention import Policy
 from .service_logging import error, success, warning
+from .uptime import Monitor
 
 STATE_VERSION = 1
 RETRY_MIN_SECS = 60
@@ -145,12 +146,13 @@ def retry_delay(failures: int) -> float:
 
 
 class Archiver:
-    def __init__(self, cfg: Config, log=print, *, runner=subprocess.run):
+    def __init__(self, cfg: Config, log=print, *, runner=subprocess.run, health=None):
         if cfg.bus is None or cfg.bus.archive is None:
             raise ArchiveError("archive requires a [bus.archive] section")
         self.cfg = cfg
         self.archive = cfg.bus.archive
         self.log = log
+        self.health = health or Monitor(None, log)
         self.runner = runner
         self.protocol = BusProtocol(cfg.bus.root)
         self.bus = Bus(cfg.bus.root)
@@ -327,8 +329,10 @@ class Archiver:
                     self._save_locked(engine, current)
         except (OSError, BusError, ArchiveError, ValueError) as exc:
             self.log(error(f"{engine}: archive run failed: {exc}"))
+            self.health.result(engine, False, str(exc))
             self._record_failure(engine, exc)
             return False
+        self.health.result(engine, True)
         self._retry.pop(engine, None)
         self._failures.pop(engine, None)
         if skipped is not None and (cursor is None or skipped > cursor):

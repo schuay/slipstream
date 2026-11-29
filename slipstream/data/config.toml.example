@@ -251,3 +251,13 @@ suite = "js3"
 # shutdown_seconds = 15
 # retry_seconds = 5
 # max_retry_seconds = 300
+
+# Uptime Kuma push monitors, one per daemon. A daemon without a URL, and every
+# --once or --dry-run run, pushes nothing.
+# [uptime]
+# heartbeat_seconds = 600
+# bench = "https://kuma.example/api/push/<token>"
+# build = "https://kuma.example/api/push/<token>"
+# transfer = "https://kuma.example/api/push/<token>"
+# deliver = "https://kuma.example/api/push/<token>"
+# archive = "https://kuma.example/api/push/<token>"

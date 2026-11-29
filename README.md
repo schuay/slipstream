@@ -478,6 +478,27 @@ budget and never fetches or blocks an otherwise valid build on a counting error;
 those cases report `backlog unavailable`. Git snapshots are reused until the
 next fetch; derived engines refresh their retained inputs at each start.
 
+## Uptime monitoring
+
+Each daemon (`bench`, `build`, `transfer`, `deliver`, `archive`) can report to
+its own Uptime Kuma push monitor, set under `[uptime]`. A background thread
+pushes every `heartbeat_seconds` and at once when the health changes, so
+heartbeats continue during long builds and benches. The daemon is `down`
+while any engine's latest attempt failed, with those engines' errors as the
+message, and `up` again after each one's next success:
+
+| Daemon | A failure is |
+|---|---|
+| `bench` | bus: a transport or state error, or the breaker tripping on commits without scores; git: a commit without scores, a failed build, fetch or frontier |
+| `build` | a failed compile or packaging step, an error writing state, a failed fetch |
+| `transfer` | an attempt that raised, or an ownership conflict |
+| `deliver` | a cycle with errors |
+| `archive` | a failed archive run |
+
+A fatal error pushes `down` before the daemon exits. A hung daemon keeps its
+heartbeat going; set the monitor's interval to hours, longer than
+`heartbeat_seconds`, so a dead process or machine shows up as a missing push.
+
 ## Development
 
 ```sh

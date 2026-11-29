@@ -16,6 +16,8 @@ from .config import load_config
 from .durability import report_lock_holds
 from .models import CommitKey
 from .service_logging import EventLog, warning
+from .uptime import Monitor
+from .uptime import monitor as uptime_monitor
 
 app = typer.Typer(
     name="slipstream",
@@ -316,6 +318,11 @@ def bench(
 
     log(f"Benchmarking {', '.join(engine_names)} (interval={interval}, step={step})")
 
+    health = (
+        Monitor(None, log) if once or dry_run else uptime_monitor(cfg, "bench", log)
+    )
+    health.start()
+
     from .consumer import MAX_BENCHES_PER_CYCLE
     from .window_hooks import WindowHooks
 
@@ -420,6 +427,7 @@ def bench(
                         schedule.finished(
                             name, generation, more=bool(result.benched), retry=retry
                         )
+                    health.result(name, not result.error, result.error or "")
                     if dry_run:
                         # It has already said what it would do.
                         continue
@@ -444,15 +452,19 @@ def bench(
                     last_done, head_id = git_frontiers[name]
                 except FetchError:
                     log.warning(f"{name}: skipping until fetch succeeds")
+                    health.result(name, False, "fetch failed")
                     continue
                 except ValueError as e:
                     log.error(f"{name}: {e}")
+                    health.result(name, False, str(e))
                     continue
                 if last_done is None or head_id is None:
                     log.warning(f"{name}: could not determine frontier, skipping")
+                    health.result(name, False, "could not determine frontier")
                     continue
                 if head_id <= last_done:
                     log(f"  {name}: up to date at {last_done}")
+                    health.result(name, True)
                     continue
 
                 log(f"  {name}: new commits {last_done + 1}..{head_id}")
@@ -472,6 +484,7 @@ def bench(
                     break
                 if result.reason == StopReason.SHUTDOWN:
                     break
+                health.result(name, not result.error, result.error or "")
                 if result.benched and not dry_run:
                     turns[name] += result.benched
                     if turns[name] < MAX_BENCHES_PER_CYCLE:
@@ -492,6 +505,7 @@ def bench(
                 time.sleep(1)
     except HookError as exc:
         log.error(f"{exc}")
+        health.result("bench", False, str(exc))
         raise typer.Exit(1)
     finally:
         if subscriptions is not None:
@@ -503,9 +517,11 @@ def bench(
                 hooks.update(False)
         except HookError as exc:
             log.error(f"{exc}")
+            health.result("bench", False, str(exc))
             raise typer.Exit(1)
         finally:
             collector.store.close()
+            health.close()
 
     if once and deferred:
         log.warning("Remaining benchmark work deferred by benchmark window")
@@ -629,6 +645,7 @@ def deliver(
     echo = EventLog("deliver", log_file)
     report_lock_holds("deliver", echo.warning)
     should_stop = _shutdown_flag("delivery unit", log=echo)
+    health = uptime_monitor(cfg, "deliver", echo)
 
     store = None
     try:
@@ -652,12 +669,16 @@ def deliver(
         echo(
             f"Deliver started bot={cfg.push.bot_name} sources={len(coordinator.sources)} targets={coordinator.identities} poll_seconds={cfg.delivery.poll_seconds}"
         )
-        if not coordinator.run(once=once):
+        if not once:
+            health.start()
+        if not coordinator.run(once=once, health=health):
             raise typer.Exit(1)
     except (ValueError, OSError, RuntimeError, subprocess.SubprocessError) as exc:
         echo.error(f"Error: {exc}")
+        health.result("deliver", False, str(exc))
         raise typer.Exit(1)
     finally:
+        health.close()
         if store is not None:
             store.close()
         echo("Deliver stopped")
@@ -730,6 +751,7 @@ def build(
     interval_secs = _parse_interval(interval)
     log = EventLog("build")
     report_lock_holds("build", log.warning)
+    health = uptime_monitor(cfg, "build", log)
     try:
         builder = Builder(
             cfg,
@@ -737,6 +759,7 @@ def build(
             verbose=verbose,
             log=log,
             interval_secs=interval_secs,
+            health=health,
         )
     except StoreError as e:
         typer.echo(f"Error: {e}", err=True)
@@ -766,6 +789,8 @@ def build(
     log(f"Building {', '.join(engine_names)} (interval={interval})")
     builder.migrate(should_stop)
 
+    if not once:
+        health.start()
     try:
         while not should_stop():
             t0 = time.monotonic()
@@ -779,9 +804,11 @@ def build(
                 time.sleep(1)
     except HookError as exc:
         log.error(f"{exc}")
+        health.result("build", False, str(exc))
         raise typer.Exit(1)
     finally:
         builder.store.close()
+        health.close()
     log("Builder stopped.")
 
 
@@ -927,12 +954,19 @@ def transfer(config: Optional[Path] = typer.Option(None), once: bool = False):
     log = EventLog("transfer")
     report_lock_holds("transfer", log.warning)
     stopped = _shutdown_flag("transfer", log=log)
+    health = uptime_monitor(cfg, "transfer", log)
+    if not once:
+        health.start()
     try:
-        success = Coordinator(cfg, log=log).run(once=once, should_stop=stopped)
+        success = Coordinator(cfg, log=log, health=health).run(
+            once=once, should_stop=stopped
+        )
     except (OSError, RuntimeError) as exc:
         log.error(f"Transfer failed: {exc}")
+        health.result("transfer", False, str(exc))
         raise typer.Exit(1)
     finally:
+        health.close()
         log.close()
     if once and not success:
         raise typer.Exit(1)
@@ -953,12 +987,19 @@ def archive(config: Optional[Path] = typer.Option(None), once: bool = False):
     log = EventLog("archive")
     report_lock_holds("archive", log.warning)
     stopped = _shutdown_flag("archive", log=log)
+    health = uptime_monitor(cfg, "archive", log)
+    if not once:
+        health.start()
     try:
-        success = Archiver(cfg, log=log).run(once=once, should_stop=stopped)
+        success = Archiver(cfg, log=log, health=health).run(
+            once=once, should_stop=stopped
+        )
     except (OSError, RuntimeError) as exc:
         log.error(f"Archive failed: {exc}")
+        health.result("archive", False, str(exc))
         raise typer.Exit(1)
     finally:
+        health.close()
         log.close()
     if once and not success:
         raise typer.Exit(1)
