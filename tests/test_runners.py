@@ -282,7 +282,7 @@ class TestRunnerProvenance:
     # it together with the change that moved it, never on its own.
     RUNNER_HASHES = {
         "shell": "sha256:fdb9b01694d1f8052ba10fab1323d49e2d18efdecc040d325067d5c93513cd8b",
-        "chromium": "sha256:41fb171786413591555d96b5fe6691a13e5908363c34b6c0901b8f467fc1e0f3",
+        "chromium": "sha256:a7459db1b31db685de85d9e7545daf7064cc90fbcd17cf14249f0a9dcb99383d",
         "safari": "sha256:bf03fbd059abcbf62990096b74bcf06817366d0c49d1b971934444a5c25a0bd9",
     }
     SUITE_HASHES = {

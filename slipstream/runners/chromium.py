@@ -36,6 +36,11 @@ from .browser import BrowserRunner, Command
 # for the page around it; a clipped frame changes the layout and paint
 # being measured. JetStream does not care, but it gets the same window
 # so that one chrome launch serves both suites.
+#
+# --use-mock-keychain keeps the Safe Storage key in memory. Otherwise a
+# build reads it from the login keychain at startup, and a build whose ad
+# hoc signature the item's access list does not name blocks on the
+# keychain access prompt before it loads the page.
 CHROMIUM_FLAGS = (
     "--headless=new",
     "--window-size=1500,1000",
@@ -50,6 +55,7 @@ CHROMIUM_FLAGS = (
     "--disable-background-timer-throttling",
     "--disable-renderer-backgrounding",
     "--disable-backgrounding-occluded-windows",
+    "--use-mock-keychain",
 )
 
 

@@ -596,6 +596,13 @@ class TestChromiumRunner:
         assert "--disable-field-trial-config" in CHROMIUM_FLAGS
         assert "--enable-benchmarking" in CHROMIUM_FLAGS
 
+    def test_keychain_is_mocked(self):
+        """A build the login keychain item does not trust blocks on the
+        access prompt at startup and never requests the page."""
+        from slipstream.runners.chromium import CHROMIUM_FLAGS
+
+        assert "--use-mock-keychain" in CHROMIUM_FLAGS
+
     def test_headless_has_the_viewport_crossbench_gives_it(self):
         """Speedometer does layout; a headless window of some default
         size would measure something else than crossbench's 1500x1000."""
