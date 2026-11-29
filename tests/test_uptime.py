@@ -7,6 +7,7 @@ import http.server
 import threading
 import time
 import urllib.parse
+from types import SimpleNamespace
 
 import pytest
 
@@ -137,6 +138,43 @@ class TestMonitor:
         m.result("v8", False, "x")
         assert m.status() == (False, "v8: x")
         m.close()
+
+
+class TestKumatest:
+    def _run(self, kuma, monkeypatch, section, *args):
+        from typer.testing import CliRunner
+
+        from slipstream import cli
+        from slipstream.config import UptimeConfig
+
+        monkeypatch.setattr(
+            cli,
+            "_load_config",
+            lambda path: SimpleNamespace(uptime=UptimeConfig(**section)),
+        )
+        return CliRunner().invoke(cli.app, ["kumatest", *args])
+
+    def test_pushes_every_configured_daemon(self, kuma, monkeypatch):
+        section = {"bench": f"{kuma.base}/a", "archive": f"{kuma.base}/b?x=1"}
+        run = self._run(kuma, monkeypatch, section)
+        assert run.exit_code == 0, run.output
+        assert run.stdout == "bench: ok\narchive: ok\n"
+        assert kuma.pushes == [("up", "test from slipstream kumatest")] * 2
+        run = self._run(kuma, monkeypatch, section, "--down", "archive")
+        assert run.stdout == "archive: ok\n"
+        assert kuma.pushes[2] == ("down", "test from slipstream kumatest")
+
+    def test_failures_exit_1(self, kuma, monkeypatch):
+        run = self._run(kuma, monkeypatch, {"build": f"{kuma.base}/missing"})
+        assert run.exit_code == 1
+        assert run.stdout == "build: HTTP Error 404: Not Found\n"
+        run = self._run(kuma, monkeypatch, {}, "deliver")
+        assert run.exit_code == 1 and run.stdout == "deliver: no URL\n"
+        run = self._run(kuma, monkeypatch, {})
+        assert run.exit_code == 1 and "no [uptime] URLs" in run.output
+        run = self._run(kuma, monkeypatch, {"bench": f"{kuma.base}/a"}, "benhc")
+        assert run.exit_code == 2 and "'benhc' is not one of" in run.output
+        assert len(kuma.pushes) == 1  # only the 404 above
 
 
 class TestConfig:

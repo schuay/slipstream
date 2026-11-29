@@ -972,6 +972,44 @@ def transfer(config: Optional[Path] = typer.Option(None), once: bool = False):
         raise typer.Exit(1)
 
 
+@app.command("kumatest")
+def kumatest(
+    services: Annotated[
+        Optional[list[str]],
+        typer.Argument(help="Daemons to test (default: every one with a URL)"),
+    ] = None,
+    down: bool = typer.Option(False, "--down", help="Push down instead of up"),
+    config: Optional[Path] = typer.Option(None),
+):
+    """Send a test push to the [uptime] monitors."""
+    from .config import UPTIME_SERVICES
+    from .uptime import push
+
+    cfg = _load_config(config)
+    for name in services or ():
+        if name not in UPTIME_SERVICES:
+            raise typer.BadParameter(
+                f"{name!r} is not one of {', '.join(UPTIME_SERVICES)}"
+            )
+    targets = [
+        (name, getattr(cfg.uptime, name)) for name in services or UPTIME_SERVICES
+    ]
+    if not services:
+        targets = [(name, url) for name, url in targets if url]
+        if not targets:
+            typer.echo("Error: no [uptime] URLs configured", err=True)
+            raise typer.Exit(1)
+    failed = False
+    for name, url in targets:
+        error = (
+            push(url, not down, "test from slipstream kumatest") if url else "no URL"
+        )
+        typer.echo(f"{name}: {error or 'ok'}")
+        failed = failed or error is not None
+    if failed:
+        raise typer.Exit(1)
+
+
 @app.command("archive")
 def archive(config: Optional[Path] = typer.Option(None), once: bool = False):
     """Keep every build on the [bus.archive] target, on its own schedule.

@@ -82,30 +82,36 @@ class Monitor:
             self._push(ok, msg)
 
     def _push(self, ok: bool, msg: str) -> None:
-        query = urllib.parse.urlencode(
-            {"status": "up" if ok else "down", "msg": msg[:MSG_MAX]}
-        )
-        url = f"{self.url}{'&' if '?' in self.url else '?'}{query}"
-        try:
-            with urllib.request.urlopen(url, timeout=PUSH_TIMEOUT):
-                pass
-        # Unlike the URL, the error text carries no token.
-        except urllib.error.HTTPError as exc:
-            exc.close()
-            self._failed(str(exc))
-        except OSError as exc:
-            self._failed(str(exc))
-        else:
+        reason = push(self.url, ok, msg)
+        if reason is None:
             self.pushed = (ok, msg)
             if self.push_failed:
                 self.log("uptime push recovered")
             self.push_failed = False
+        else:
+            # Once per streak: a down monitor is retried every heartbeat.
+            if not self.push_failed:
+                self.log(warning(f"uptime push failed: {reason}"))
+            self.push_failed = True
 
-    def _failed(self, reason: str) -> None:
-        # Once per streak: a down monitor is retried every heartbeat.
-        if not self.push_failed:
-            self.log(warning(f"uptime push failed: {reason}"))
-        self.push_failed = True
+
+def push(url: str, ok: bool, msg: str) -> str | None:
+    """One push to an Uptime Kuma push URL; the error, or None."""
+    query = urllib.parse.urlencode(
+        {"status": "up" if ok else "down", "msg": msg[:MSG_MAX]}
+    )
+    try:
+        with urllib.request.urlopen(
+            f"{url}{'&' if '?' in url else '?'}{query}", timeout=PUSH_TIMEOUT
+        ):
+            pass
+    # Unlike the URL, the error text carries no token.
+    except urllib.error.HTTPError as exc:
+        exc.close()
+        return str(exc)
+    except OSError as exc:
+        return str(exc)
+    return None
 
 
 def monitor(cfg, service: str, log) -> Monitor:

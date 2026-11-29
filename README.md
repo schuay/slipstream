@@ -499,6 +499,9 @@ A fatal error pushes `down` before the daemon exits. A hung daemon keeps its
 heartbeat going; set the monitor's interval to hours, longer than
 `heartbeat_seconds`, so a dead process or machine shows up as a missing push.
 
+`slipstream kumatest [--down] [daemon ...]` sends a test push to every
+configured monitor, or to the named daemons', and exits 1 if one fails.
+
 ## Development
 
 ```sh
