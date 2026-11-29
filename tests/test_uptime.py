@@ -18,7 +18,8 @@ from tests.test_transfer import pair  # noqa: F401 (fixture)
 
 
 class Kuma:
-    """A push endpoint that records each push; /api/push/missing answers 404."""
+    """A push endpoint that records each push as Kuma reads it; /api/push/missing
+    answers 404."""
 
     def __init__(self):
         self.pushes = []
@@ -27,8 +28,12 @@ class Kuma:
         class Handler(http.server.BaseHTTPRequestHandler):
             def do_GET(self):
                 path, _, query = self.path.partition("?")
-                q = urllib.parse.parse_qs(query)
-                pushes.append((q["status"][0], q["msg"][0]))
+                q = urllib.parse.parse_qs(query, keep_blank_values=True)
+                # A repeated key is a list to Kuma: a status that is not "up",
+                # a message joined with commas.
+                status = q.get("status", ["up"])
+                msg = ",".join(q.get("msg", ["OK"]))
+                pushes.append(("up" if status == ["up"] else "down", msg))
                 self.send_response(404 if path.endswith("/missing") else 200)
                 self.end_headers()
 
@@ -131,6 +136,16 @@ class TestMonitor:
         assert [str(line) for line in logs] == [
             "uptime push failed: HTTP Error 404: Not Found"
         ]
+
+    def test_the_url_as_kuma_displays_it(self, kuma):
+        m = Monitor(f"{kuma.base}/t?status=up&msg=OK&ping=", print, every=3600)
+        m.start()
+        try:
+            assert kuma.wait_for(1) == [("up", "ok")]
+            m.result("v8", False, "x")
+            assert kuma.wait_for(2)[1] == ("down", "v8: x")
+        finally:
+            m.close()
 
     def test_without_a_url_nothing_runs(self):
         m = Monitor(None, print).start()

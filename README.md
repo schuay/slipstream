@@ -481,7 +481,8 @@ next fetch; derived engines refresh their retained inputs at each start.
 ## Uptime monitoring
 
 Each daemon (`bench`, `build`, `transfer`, `deliver`, `archive`) can report to
-its own Uptime Kuma push monitor, set under `[uptime]`. A background thread
+its own Uptime Kuma push monitor, set under `[uptime]` (the push URL as Kuma
+displays it; its `status`, `msg` and `ping` are replaced). A background thread
 pushes every `heartbeat_seconds` and at once when the health changes, so
 heartbeats continue during long builds and benches. The daemon is `down`
 while any engine's latest attempt failed, with those engines' errors as the

@@ -95,14 +95,27 @@ class Monitor:
             self.push_failed = True
 
 
+def push_request_url(url: str, ok: bool, msg: str) -> str:
+    """``url`` with this push's status and message.
+
+    Kuma displays a push URL with ``?status=up&msg=OK&ping=``; those are
+    replaced, not appended to, since Kuma reads a repeated ``status`` as down.
+    """
+    parts = urllib.parse.urlsplit(url)
+    query = [
+        (k, v)
+        for k, v in urllib.parse.parse_qsl(parts.query, keep_blank_values=True)
+        if k not in ("status", "msg", "ping")
+    ]
+    query += [("status", "up" if ok else "down"), ("msg", msg[:MSG_MAX])]
+    return urllib.parse.urlunsplit(parts._replace(query=urllib.parse.urlencode(query)))
+
+
 def push(url: str, ok: bool, msg: str) -> str | None:
     """One push to an Uptime Kuma push URL; the error, or None."""
-    query = urllib.parse.urlencode(
-        {"status": "up" if ok else "down", "msg": msg[:MSG_MAX]}
-    )
     try:
         with urllib.request.urlopen(
-            f"{url}{'&' if '?' in url else '?'}{query}", timeout=PUSH_TIMEOUT
+            push_request_url(url, ok, msg), timeout=PUSH_TIMEOUT
         ):
             pass
     # Unlike the URL, the error text carries no token.
