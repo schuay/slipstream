@@ -233,6 +233,9 @@ class EngineConfig:
     dyld_lib_path: list[str] = field(default_factory=list)
     pre_build_patches: list[str] = field(default_factory=list)
     gn_args: str | None = None  # GN args for build dir setup
+    # Brings the build dir back to a clean state, for a compile retry. Engines
+    # with gn_args use `gn clean` instead.
+    clean_cmd: str | None = None
     run_set: list[str] = field(default_factory=list)
     embeds: str | None = None  # the inner engine's name
     pin: str | None = None  # gclient dep path of the inner engine, e.g. src/v8
@@ -758,6 +761,7 @@ def load_config(user_config_path: Path | None = None) -> Config:
             dyld_lib_path=list(dyld),
             pre_build_patches=defaults.get("pre_build_patches", []),
             gn_args=user_engine.get("gn_args", defaults.get("gn_args")),
+            clean_cmd=defaults.get("clean_cmd"),
             run_set=_parse_run_set(
                 name, user_engine.get("run_set", defaults.get("run_set", []))
             ),

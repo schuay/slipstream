@@ -124,6 +124,8 @@ runtime = "shell"
 # forwarding it to make. A generic destination permits arm64e on an arm64 Mac.
 build_cmd = "xcodebuild -workspace WebKit.xcworkspace -scheme \"Everything up to MiniBrowser\" -configuration Release -destination \"generic/platform=macOS\" ARCHS=arm64e VALID_ARCHS=arm64e SDKROOT=macosx WK_LTO_MODE=thin GCC_TREAT_WARNINGS_AS_ERRORS=NO SYMROOT=\"$PWD/WebKitBuild\" OBJROOT=\"$PWD/WebKitBuild\" SHARED_PRECOMPS_DIR=\"$PWD/WebKitBuild/PrecompiledHeaders\""
 binary_path = "WebKitBuild/Release/jsc"
+# SYMROOT and OBJROOT in build_cmd.
+clean_cmd = "rm -rf WebKitBuild"
 id_regex = 'Canonical link:.*/([0-9]+)@'
 path_filter = "Source/JavaScriptCore"
 dyld_lib_path = "WebKitBuild/Release"

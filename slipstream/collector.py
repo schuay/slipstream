@@ -569,9 +569,29 @@ class BenchCollector:
             return BuildStepError("gn", rc)
 
         rc = self._run(engine.build_cmd + self._quiet(log), cwd=src).returncode
+        if rc == 0:
+            return None
+        # An incremental build can fail on state left by earlier builds, e.g.
+        # a stale copied header. Only a failure from a clean build dir is
+        # the commit's fault.
+        clean_cmd = self._clean_cmd(engine)
+        if clean_cmd is None:
+            return BuildStepError("compile", rc)
+        self._log(warning("  compile failed; retrying from a clean build dir"))
+        rc = self._run(clean_cmd + self._quiet(log), cwd=src).returncode
+        if rc != 0:
+            return BuildStepError("clean", rc)
+        rc = self._run(engine.build_cmd + self._quiet(log), cwd=src).returncode
         if rc != 0:
             return BuildStepError("compile", rc)
+        self._log(warning("  compile passed only from a clean build dir"))
         return None
+
+    @staticmethod
+    def _clean_cmd(engine: EngineConfig) -> str | None:
+        if engine.gn_args:
+            return f"gn clean {shlex.quote(engine.build_dir)}"
+        return engine.clean_cmd
 
     # --- Benchmark runs ---
 

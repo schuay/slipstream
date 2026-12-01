@@ -819,6 +819,92 @@ class TestPinStep:
         assert runs[-1].startswith("gclient setdep"), "sync ran after a failed pin"
 
 
+class TestCleanRebuild:
+    """A failed incremental compile is retried once from a clean build dir;
+    only a failure there is the commit's fault."""
+
+    def _collector(
+        self, config, tmp_path, monkeypatch, engine, fail_compiles=0, fail_clean=False
+    ):
+        from slipstream.collector import BenchCollector
+
+        config.engines[engine.name] = engine
+        c = BenchCollector(config)
+        runs = []
+        compiles = [0]
+
+        def run(cmd, **kwargs):
+            cmd = cmd.split(" >")[0]
+            runs.append(cmd)
+            rc = 0
+            if cmd == engine.build_cmd:
+                compiles[0] += 1
+                rc = 1 if compiles[0] <= fail_compiles else 0
+            elif "clean" in cmd and fail_clean:
+                rc = 1
+            return subprocess.CompletedProcess(cmd, rc)
+
+        monkeypatch.setattr(c, "_run", run)
+        return c, runs
+
+    def _gn_engine(self, tmp_path):
+        return EngineConfig(
+            name="v8",
+            src_dir=tmp_path / "src",
+            build_cmd="autoninja -C out/rel d8",
+            binary_path="out/rel/d8",
+            id_regex=r"#([0-9]+)",
+            gn_args="is_debug = false",
+        )
+
+    def test_a_clean_rebuild_rescues_a_stale_build_dir(
+        self, config, tmp_path, monkeypatch
+    ):
+        engine = self._gn_engine(tmp_path)
+        c, runs = self._collector(config, tmp_path, monkeypatch, engine, 1)
+        assert c.build_at(engine, "abc") is None
+        assert runs[-3:] == [engine.build_cmd, "gn clean out/rel", engine.build_cmd]
+
+    def test_a_clean_build_failure_is_the_commits(self, config, tmp_path, monkeypatch):
+        engine = self._gn_engine(tmp_path)
+        c, runs = self._collector(config, tmp_path, monkeypatch, engine, 2)
+        assert c.build_at(engine, "abc").kind == "compile"
+        assert runs.count(engine.build_cmd) == 2
+
+    def test_a_failed_clean_is_infrastructure(self, config, tmp_path, monkeypatch):
+        engine = self._gn_engine(tmp_path)
+        c, runs = self._collector(
+            config, tmp_path, monkeypatch, engine, 1, fail_clean=True
+        )
+        assert c.build_at(engine, "abc").kind == "clean"
+        assert runs.count(engine.build_cmd) == 1
+
+    def test_a_passing_compile_does_not_clean(self, config, tmp_path, monkeypatch):
+        engine = self._gn_engine(tmp_path)
+        c, runs = self._collector(config, tmp_path, monkeypatch, engine)
+        assert c.build_at(engine, "abc") is None
+        assert not any("clean" in r for r in runs)
+
+    def test_without_gn_args_the_engine_clean_cmd_runs(
+        self, config, tmp_path, monkeypatch
+    ):
+        engine = EngineConfig(
+            "jsc", tmp_path, "xcodebuild", "jsc", "", clean_cmd="rm -rf WebKitBuild"
+        )
+        c, runs = self._collector(config, tmp_path, monkeypatch, engine, 1)
+        assert c.build_at(engine, "abc") is None
+        assert runs[-3:] == ["xcodebuild", "rm -rf WebKitBuild", "xcodebuild"]
+
+    def test_the_bundled_jsc_engine_cleans_its_build_root(self, tmp_path):
+        from slipstream.config import load_config
+
+        user = tmp_path / "config.toml"
+        user.write_text(f'out_dir = "{tmp_path}"\n[engines.jsc]\n')
+        jsc = load_config(user).engines["jsc"]
+        assert jsc.clean_cmd == "rm -rf WebKitBuild"
+        assert 'OBJROOT="$PWD/WebKitBuild"' in jsc.build_cmd
+
+
 class TestInterruptedCommitIsRemeasured:
     def test_partial_scores_are_cleared_on_the_git_path_too(
         self, config, tmp_path, monkeypatch
