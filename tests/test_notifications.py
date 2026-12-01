@@ -279,7 +279,9 @@ def test_local_reader_survives_busy_consumer(tmp_path):
     schedule = n.WorkSchedule(["v8"], [], 1800)
     subscriptions = n.Subscriptions([(source, ["v8"])], schedule, lambda _: None)
     try:
-        schedule.wait(lambda: False)
+        deadline = time.monotonic() + 3
+        schedule.wait(lambda: time.monotonic() > deadline)
+        assert schedule.ready() == {"v8"}, "the subscription never connected"
         generation = schedule.snapshot("v8")
         schedule.finished("v8", generation)
         _atomic_write(source.local_root / "topics/builds/v8/1.json", "{}")
