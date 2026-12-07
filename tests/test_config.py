@@ -1003,8 +1003,12 @@ class TestArchiveConfig:
                 "at": "03:00",
                 "bwlimit": "50m",
                 "remote_rsync_path": "/opt/bin/rsync",
+                "mac": "00:11:22:33:44:55",
+                "wake_wait": 60,
             },
         )
+        assert (archive.mac, archive.wake_wait) == ("00:11:22:33:44:55", 60)
+        assert archive.host == "archive-host"
         assert archive.remote_rsync_path == "/opt/bin/rsync"
         assert archive.target == "archive-host:/srv/slipstream"
         assert archive.engines == ["v8"]
@@ -1019,6 +1023,7 @@ class TestArchiveConfig:
         archive = self._parse(tmp_path, {"target": "/a", "engines": ["v8"]})
         assert (archive.every_hours, archive.at, archive.bwlimit) == (24, None, None)
         assert archive.remote_rsync_path is None
+        assert (archive.mac, archive.wake_wait, archive.host) == (None, 300, None)
 
     @pytest.mark.parametrize(
         "change, match",
@@ -1037,6 +1042,14 @@ class TestArchiveConfig:
             ({"bwlimit": 50}, "bwlimit"),
             ({"remote_rsync_path": ""}, "remote_rsync_path"),
             ({"remote_rsync_path": 1}, "remote_rsync_path"),
+            ({"target": "nas:/a", "mac": "00:11:22:33:44"}, "MAC address"),
+            ({"target": "nas:/a", "mac": 1}, "MAC address"),
+            ({"mac": "00:11:22:33:44:55"}, "remote target"),
+            ({"target": "./a:b", "mac": "00:11:22:33:44:55"}, "remote target"),
+            (
+                {"target": "nas:/a", "mac": "00:11:22:33:44:55", "wake_wait": 0},
+                "wake_wait",
+            ),
         ],
     )
     def test_validation(self, tmp_path, change, match):

@@ -217,6 +217,81 @@ def test_remote_rsync_path_is_passed_through(protocol, target):
     assert all("--rsync-path=/opt/bin/rsync" in c for c in runner.calls)
 
 
+class RemoteRsync(FakeRsync):
+    """A FakeRsync whose target is ``nas:<path>``."""
+
+    def __call__(self, command, **kwargs):
+        assert command[-1].startswith("nas:")
+        return super().__call__([*command[:-1], command[-1][4:]], **kwargs)
+
+
+@pytest.fixture
+def wake(monkeypatch):
+    """Stub Wake-on-LAN; ``wake.up`` is whether the target answers."""
+    wake = SimpleNamespace(up=True, calls=[], resolved=[])
+
+    def ssh_endpoint(host):
+        wake.resolved.append(host)
+        return "192.0.2.7", 2222
+
+    def fake(mac, address, port, wait, log):
+        wake.calls.append((mac, address, port, wait))
+        return wake.up
+
+    monkeypatch.setattr(archive_mod.wol, "ssh_endpoint", ssh_endpoint)
+    monkeypatch.setattr(archive_mod.wol, "wake", fake)
+    return wake
+
+
+def test_target_is_woken_before_every_rsync(protocol, target, wake):
+    publish(protocol, 1, {"out": b"one"})
+
+    class Runner(RemoteRsync):
+        def __call__(self, command, **kwargs):
+            wake.calls.append("rsync")
+            return super().__call__(command, **kwargs)
+
+    archiver = make(
+        protocol,
+        f"nas:{target}",
+        runner=Runner(),
+        mac="00:11:22:33:44:55",
+        wake_wait=60,
+    )
+    assert archiver.run(once=True)
+    woken = ("00:11:22:33:44:55", "192.0.2.7", 2222, 60)
+    # The probe, the objects, the manifests.
+    assert wake.calls == [woken, "rsync"] * 3
+    assert wake.resolved == ["nas"]
+    assert archive_cursor(protocol, "v8") == CommitKey.of(1)
+
+
+def test_target_that_stays_down_fails_the_run(protocol, target, wake):
+    publish(protocol, 1, {"out": b"one"})
+    runner = RemoteRsync()
+    archiver = make(protocol, f"nas:{target}", runner=runner, mac="00:11:22:33:44:55")
+    wake.up = False
+    with pytest.raises(ArchiveError, match="192.0.2.7:2222 unreachable 300s"):
+        archiver.run(once=True)
+    assert not archiver.run_engine("v8")
+    assert not runner.calls
+    state = read_state(protocol, "v8")
+    assert "unreachable" in state["last_error"] and state["cursor"] is None
+    wake.up = True
+    assert archiver.run_engine("v8")
+    assert archive_cursor(protocol, "v8") == CommitKey.of(1)
+
+
+def test_no_wake_without_a_mac(protocol, target, monkeypatch):
+    def unexpected(*args, **kwargs):
+        raise AssertionError("Wake-on-LAN without a mac")
+
+    monkeypatch.setattr(archive_mod.wol, "ssh_endpoint", unexpected)
+    monkeypatch.setattr(archive_mod.wol, "wake", unexpected)
+    publish(protocol, 1, {"out": b"one"})
+    assert make(protocol, target).run(once=True)
+
+
 def test_no_rsync_path_by_default(protocol, target):
     publish(protocol, 1, {"out": b"one"})
     runner = FakeRsync()

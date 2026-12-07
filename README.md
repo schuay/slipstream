@@ -129,6 +129,8 @@ every_hours = 24                     # 168 for weekly
 at = "03:00"                         # optional, local time; whole days only
 bwlimit = "50m"                      # optional, rsync --bwlimit
 remote_rsync_path = "/opt/bin/rsync" # optional, rsync --rsync-path on the target
+mac = "00:11:22:33:44:55"            # optional, send Wake-on-LAN first
+wake_wait = 300                      # seconds to wait for the target to wake
 ```
 
 Objects land under `objects/<aa>/<name>` and the exact manifest bytes under
@@ -139,7 +141,12 @@ deleted there. The per-engine cursor is `state/archive/<engine>.json`; a
 changed target refuses to start. rsync 3.2.4 or later (for `--fsync`) is
 needed on both ends, which macOS's own `/usr/bin/rsync` is not: put
 Homebrew's first on the service's `PATH`. A target whose default rsync is
-older (Synology's) needs `remote_rsync_path` naming a newer one there. Run `slipstream archive --once`
+older (Synology's) needs `remote_rsync_path` naming a newer one there. With
+`mac`, a target that sleeps between runs is sent Wake-on-LAN before every
+transfer (it must be on this machine's broadcast domain) and given
+`wake_wait` seconds to accept connections on the address and port ssh
+resolves for it; a target that stays down fails the run, which is retried
+with backoff. Run `slipstream archive --once`
 for the first upload, then the daemon from `launchd/`.
 
 ## Gated retention

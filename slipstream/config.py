@@ -12,6 +12,7 @@ from importlib.resources import files as pkg_files
 
 from .host import PREFLIGHT_MODES
 from .models import CommitKey
+from .wol import MAC
 
 
 def parse_spanner_spec(spec: str) -> tuple[str, str, str]:
@@ -326,6 +327,8 @@ class ArchiveConfig:
     """Where ``slipstream archive`` keeps every build, and how often it runs.
 
     ``target`` is an rsync destination (``host:/path`` or a local path).
+    With ``mac`` the target host is sent Wake-on-LAN before each transfer and
+    given ``wake_wait`` seconds to accept ssh connections.
     Without ``at`` a run starts ``every_hours`` after the last successful
     one started; with it, at ``at`` local time on the day that interval
     ends, so a late run does not push every later one back.
@@ -337,6 +340,14 @@ class ArchiveConfig:
     at: str | None = None  # "HH:MM", local time
     bwlimit: str | None = None  # rsync --bwlimit
     remote_rsync_path: str | None = None  # rsync --rsync-path on the target
+    mac: str | None = None  # Wake-on-LAN address of the target host
+    wake_wait: float = 300
+
+    @property
+    def host(self) -> str | None:
+        """The ssh host of a remote target (as rsync reads it), else None."""
+        head, colon, _ = self.target.partition(":")
+        return head if colon and "/" not in head else None
 
     @property
     def at_minutes(self) -> int | None:
@@ -1210,7 +1221,16 @@ def _parse_archive(data, engines, owners) -> ArchiveConfig | None:
         raise ValueError(f"{section} must be a table")
     _reject_unknown(
         data,
-        ("target", "engines", "every_hours", "at", "bwlimit", "remote_rsync_path"),
+        (
+            "target",
+            "engines",
+            "every_hours",
+            "at",
+            "bwlimit",
+            "remote_rsync_path",
+            "mac",
+            "wake_wait",
+        ),
         section,
     )
     target = data.get("target")
@@ -1255,9 +1275,22 @@ def _parse_archive(data, engines, owners) -> ArchiveConfig | None:
         raise ValueError(
             f"{section} remote_rsync_path must be the rsync program on the target"
         )
-    return ArchiveConfig(
-        target, list(names), every_hours, at, bwlimit, remote_rsync_path
+    mac = data.get("mac")
+    if mac is not None and (not isinstance(mac, str) or not MAC.fullmatch(mac)):
+        raise ValueError(f"{section} mac {mac!r} is not a MAC address")
+    archive = ArchiveConfig(
+        target,
+        list(names),
+        every_hours,
+        at,
+        bwlimit,
+        remote_rsync_path,
+        mac,
+        _positive(data, "wake_wait", 300, section),
     )
+    if mac is not None and archive.host is None:
+        raise ValueError(f"{section} mac needs a remote target (host:/path)")
+    return archive
 
 
 def _parse_build(data: dict, engines: dict[str, EngineConfig]) -> BuildConfig:

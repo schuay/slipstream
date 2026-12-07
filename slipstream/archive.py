@@ -31,6 +31,7 @@ import tempfile
 import time
 from datetime import datetime, timedelta
 
+from . import wol
 from .bus import Bus, BusError, Entry
 from .bus_protocol import (
     BusProtocol,
@@ -160,6 +161,7 @@ class Archiver:
         # Backoff kept in memory too, for when the state cannot be written.
         self._retry: dict[str, float] = {}
         self._failures: dict[str, int] = {}
+        self._endpoint: tuple[str, int] | None = None
         ready = self.protocol.ready()
         self.protocol.expected_uuid = ready["uuid"]
         for engine in self.archive.engines:
@@ -168,7 +170,22 @@ class Archiver:
 
     # --- rsync ---
 
+    def wake(self) -> None:
+        """Wake a target that sleeps between runs and wait for its sshd."""
+        archive = self.archive
+        if archive.mac is None:
+            return
+        if self._endpoint is None:
+            self._endpoint = wol.ssh_endpoint(archive.host)
+        address, port = self._endpoint
+        if not wol.wake(archive.mac, address, port, archive.wake_wait, self.log):
+            raise OSError(
+                f"{address}:{port} unreachable {archive.wake_wait:.0f}s "
+                f"after Wake-on-LAN"
+            )
+
     def rsync(self, *args: str) -> None:
+        self.wake()
         command = [
             "rsync",
             "-r",
