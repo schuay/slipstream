@@ -187,7 +187,7 @@ class RelaySource:
 
 
 # How an engine's binary is driven on the bench; see EngineConfig.runtime.
-RUNTIMES = ("shell", "chromium", "safari")
+RUNTIMES = ("shell", "chromium", "safari", "walkman")
 
 
 @dataclass
@@ -247,6 +247,10 @@ class EngineConfig:
     build_dir: str | None = None
     runtime: str = "shell"
     derives: str | None = None  # the inner engine whose entries this wraps
+    # A commit merged onto every commit before it is built, for an engine
+    # whose sources have not landed: a ref to fetch from origin, or anything
+    # else git resolves to a commit.
+    patch_ref: str | None = None
 
     def __post_init__(self):
         if self.build_dir is None:
@@ -456,6 +460,10 @@ class BenchmarkConfig:
     cannot report on its own names an ``inject`` script, bundled with
     slipstream, that the server appends to ``page``.
 
+    Tapes: a suite with a ``tape_suffix`` is a set of Walkman tapes,
+    ``<dir>/<name><tape_suffix>`` for each of ``names``, and runs only on a
+    walkman engine, which in turn runs nothing else.
+
     A browser run of JetStream reports JSON with a ``Score`` per benchmark
     and named sub-scores; the shell prints ``Total-Score`` and
     ``<name>-Score``. That rule is applied by the parser; ``report_metrics``
@@ -476,6 +484,7 @@ class BenchmarkConfig:
     query: str = "report=true"
     inject: str | None = None
     report_format: str = "jetstream"
+    tape_suffix: str | None = None
 
     def __post_init__(self):
         if self.report_format not in REPORT_FORMATS:
@@ -492,6 +501,13 @@ class BenchmarkConfig:
     @property
     def has_shell(self) -> bool:
         return self.cli is not None
+
+    @property
+    def has_tapes(self) -> bool:
+        return self.tape_suffix is not None
+
+    def tape_path(self, name: str) -> Path:
+        return self.dir / f"{name}{self.tape_suffix}"
 
     @property
     def timeout_seconds(self) -> float:
@@ -544,7 +560,7 @@ _TOP_LEVEL_KEYS = (
     "delivery",
     "uptime",
 )
-_ENGINE_KEYS = ("src_dir", "build_cmd", "sync_cmd", "gn_args", "run_set")
+_ENGINE_KEYS = ("src_dir", "build_cmd", "sync_cmd", "gn_args", "run_set", "patch_ref")
 _BENCHMARK_KEYS = ("dir",)
 _RUN_KEYS = ("engine", "suite", "flags", "variant", "run_mode", "runs")
 RUN_MODES = ("suite", "per_benchmark")
@@ -783,6 +799,7 @@ def load_config(user_config_path: Path | None = None) -> Config:
             build_dir=defaults.get("build_dir"),
             runtime=defaults.get("runtime", "shell"),
             derives=derives,
+            patch_ref=_parse_patch_ref(name, user_engine.get("patch_ref")),
         )
 
     benchmarks: dict[str, BenchmarkConfig] = {}
@@ -808,6 +825,7 @@ def load_config(user_config_path: Path | None = None) -> Config:
             query=defaults.get("query", "report=true"),
             inject=defaults.get("inject"),
             report_format=defaults.get("report_format", "jetstream"),
+            tape_suffix=defaults.get("tape_suffix"),
         )
 
     runs = _parse_runs(user.get("run", []), engines, benchmarks, path)
@@ -965,6 +983,20 @@ def _parse_runs(entries, engines, benchmarks, path: Path) -> list[RunSpec]:
                 f"[benchmarks.{suite}] with a dir "
                 f"(configured: {sorted(benchmarks) or 'none'})"
             )
+        if (engines[engine].runtime == "walkman") != benchmarks[suite].has_tapes:
+            # Either way round nothing could be measured: a tape is not a
+            # script a shell or a browser can load, and the player loads
+            # nothing else.
+            raise ValueError(
+                f"{where}: suite {suite!r} "
+                + (
+                    "is a set of tapes"
+                    if benchmarks[suite].has_tapes
+                    else "has no tapes"
+                )
+                + f", and {engine!r} is a {engines[engine].runtime} engine; "
+                "tape suites run on walkman engines and nothing else does"
+            )
         if engines[engine].runtime == "shell" and not benchmarks[suite].has_shell:
             # A shell would be handed no script and print nothing; the
             # commit would be marked failed on every run, which reads as a
@@ -1027,6 +1059,19 @@ def _parse_runs(entries, engines, benchmarks, path: Path) -> list[RunSpec]:
             )
         )
     return runs_out
+
+
+def _parse_patch_ref(engine: str, ref) -> str | None:
+    if ref is None:
+        return None
+    # It is interpolated into git command lines.
+    if not isinstance(ref, str) or not re.fullmatch(
+        r"[A-Za-z0-9_][A-Za-z0-9_./-]*", ref
+    ):
+        raise ValueError(
+            f"[engines.{engine}] patch_ref must be a ref name or a commit hash: {ref!r}"
+        )
+    return ref
 
 
 def _parse_run_set(engine: str, entries) -> list[str]:

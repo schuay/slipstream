@@ -66,6 +66,12 @@ class V8CommitFilter:
         return cpus
 
     def ignores_path(self, path: str) -> bool:
+        # The Walkman build generates sources with tools/metagen.
+        if (
+            path.startswith("tools/metagen/")
+            and self._arg("v8_enable_walkman") == "true"
+        ):
+            return False
         if path.startswith(("tools/", "test/", "agents/", "docs/")):
             return True
         if path == "AUTHORS" or path.rsplit("/", 1)[-1] == "OWNERS":

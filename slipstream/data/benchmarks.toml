@@ -11,7 +11,13 @@
 # pointed at `page` with `query`; the page POSTs its results to /report and
 # `report_format` names the parser. A suite whose page cannot report on its
 # own names an `inject` script, bundled with slipstream, which the server
-# appends to `page` as a module. All of these are hashed into the suite's
+# appends to `page` as a module.
+#
+# Tapes: a suite with `tape_suffix` is a set of Walkman tapes, played one
+# per invocation by a walkman engine: `<dir>/<name><tape_suffix>` for every
+# name. It has no shell or browser mode.
+#
+# All of these are hashed into the suite's
 # provenance (suite_cfg_hash), so a change to any of them is visible per
 # suite in run_env.
 
@@ -59,3 +65,12 @@ page = "index.html"
 query = "startAutomatically=true"
 inject = "sp3-report.mjs"
 report_format = "speedometer"
+
+# Walkman tapes: recorded V8 API traffic of web pages and Node workloads,
+# replayed without the embedder. A tape's Total-Time is the main thread's
+# active time in milliseconds. The set is expected to change, so it has no
+# Overall line; the timeout is per tape.
+[walkman]
+names_file = "walkman_names.txt"
+tape_suffix = ".v8rec"
+timeout = "2m"

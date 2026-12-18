@@ -47,6 +47,17 @@ src_dir = "~/src/WebKit"
 # [engines.chrome]
 # src_dir = "~/src/chromium/src"
 
+# V8's Walkman tape player, for the walkman suite. Until Walkman has landed
+# in V8 it needs a checkout of its own, not the one [engines.v8] builds in,
+# and patch_ref: the change, merged onto every commit before it is built. A
+# ref is fetched from origin when the checkout does not have it. When it no
+# longer merges the builds fail at the patch step until it names a newer
+# patchset.
+#
+# [engines.v8_walkman]
+# src_dir = "~/src/v8-walkman/v8"
+# patch_ref = "refs/changes/46/8978846/20"
+
 # Safari wraps the published JSC WebKit runtime with pinned STP packages.
 # The producer downloads and extracts both OS packages without installing them.
 # One public STP release gets one monotone embedder number; each consumer picks
@@ -67,6 +78,12 @@ dir = "~/src/JetStream"
 # mean time goes in as Total-Time and Speedometer's Score as Overall.
 # [benchmarks.sp3]
 # dir = "~/src/Speedometer"
+
+# Walkman tapes, played by the v8_walkman engine: a flat directory holding
+# <name>.v8rec for every name in slipstream's walkman_names.txt. Every box
+# that benches or delivers the suite configures it.
+# [benchmarks.walkman]
+# dir = "~/slipstream/tapes"
 
 # What this machine measures of every commit. Nothing runs that is not listed
 # here: the matrix is a choice about what is worth an hour of bot time, so a
@@ -118,6 +135,10 @@ suite = "js3"
 # engine = "chrome"
 # suite = "sp3"
 # runs = 5
+
+# [[run]]
+# engine = "v8_walkman"
+# suite = "walkman"
 
 # [push]
 # bot_name = "my-machine-local"   # must match the top-level bot_name

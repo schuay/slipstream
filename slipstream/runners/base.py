@@ -96,7 +96,7 @@ def suite_cfg_hash(bench: BenchmarkConfig) -> str:
     how its engine is: the page and query a browser is sent to, the script
     appended to the page (its bytes, not its name), the parser and its
     version, the metric renames, the shell's cli and regexes, the names the
-    run must report. Every input is data the config or the package carries,
+    run must report, the tape suffix. Every input is data the config or the package carries,
     so an edit to any of it moves the hash without anyone remembering to.
     Recorded per suite in ``run_env.suite_cfg_hash``. ``dir`` and ``timeout``
     are not in it: neither changes a number."""
@@ -105,8 +105,7 @@ def suite_cfg_hash(bench: BenchmarkConfig) -> str:
 
     from .report import PARSER_VERSIONS
 
-    return cfg_digest(
-        f"suite:{bench.name}",
+    parts = [
         f"page={bench.page}",
         f"query={bench.query}",
         f"report_format={bench.report_format}/{PARSER_VERSIONS[bench.report_format]}",
@@ -117,7 +116,12 @@ def suite_cfg_hash(bench: BenchmarkConfig) -> str:
         f"score_regex={bench.score_regex or ''}",
         f"suite_score_regex={bench.suite_score_regex or ''}",
         "names=" + "\n".join(bench.names),
-    )
+    ]
+    if bench.tape_suffix is not None:
+        # Only when there is one, so the suites that predate tapes hash as
+        # they did.
+        parts.append(f"tape_suffix={bench.tape_suffix}")
+    return cfg_digest(f"suite:{bench.name}", *parts)
 
 
 def geomean_overall(scores: list[Score], run: int) -> list[Score]:

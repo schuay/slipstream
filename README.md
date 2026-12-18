@@ -427,6 +427,15 @@ same numbers crossbench reports. The page cannot report on its own, so the
 local server appends a small module to `index.html` that POSTs the metrics
 back; the checkout is never modified.
 
+Walkman tapes (`walkman`) are played by the `v8_walkman` engine, V8's tape
+player, one tape per process; the pairing is refused with any other engine or
+suite. Each tape's main-thread active time is stored as `Total-Time`, and its
+sync wait, wall and CPU times as `Sync-Wait-Time`, `Wall-Time` and `CPU-Time`.
+A tape that fails to play fails the run, and there is no `Overall`: the tape
+set is expected to change. Until Walkman has landed in V8, `[engines.v8_walkman]`
+takes a `patch_ref`, the change that is merged onto each commit before it is
+built, and a checkout of its own.
+
 How many times each commit is measured is a property of the `[[run]]` entry,
 `runs = N` (default 3), so `chrome`/`sp3` can take five rounds while
 `chrome`/`js3` takes three. Rounds are interleaved across an engine's entries.

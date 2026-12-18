@@ -54,6 +54,13 @@ def parse_stdout(
     return results
 
 
+def wrapper_argv(timeout: str) -> list[str]:
+    """What every measured process is started under: awake, and bounded."""
+    is_macos = platform.system() == "Darwin"
+    prefix = ["caffeinate", "-im"] if is_macos else []
+    return [*prefix, "gtimeout" if is_macos else "timeout", timeout]
+
+
 class ShellRunner:
     def __init__(self, *, log: Log, progress: Progress):
         self._log = log
@@ -89,10 +96,6 @@ class ShellRunner:
                 f"DYLD_LIBRARY_PATH={dyld_path}",
             ]
 
-        is_macos = platform.system() == "Darwin"
-        prefix = ["caffeinate", "-im"] if is_macos else []
-        prefix += ["gtimeout" if is_macos else "timeout"]
-
         bench = req.bench
         suite = req.spec.suite
         stdout_file = req.artifact("stdout", "txt")
@@ -100,8 +103,7 @@ class ShellRunner:
         ok = True
         with open(stdout_file, "w") as out_f, open(stderr_file, "w") as err_f:
             base = [
-                *prefix,
-                bench.timeout,
+                *wrapper_argv(bench.timeout),
                 *env_prefix,
                 str(binary),
                 *req.spec.flags,

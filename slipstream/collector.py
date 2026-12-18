@@ -48,6 +48,9 @@ BenchOutcome = namedtuple("BenchOutcome", ["configs_ok", "configs_total", "score
 # is infrastructure, to be retried without advancing the frontier.
 BuildStepError = namedtuple("BuildStepError", ["kind", "returncode"])
 
+# Engines built from V8's own tree, whose commits V8CommitFilter can judge.
+_V8_TREE_ENGINES = ("v8", "v8_walkman")
+
 
 def outcome_status(outcome: BenchOutcome) -> str:
     if outcome.scores == 0:
@@ -217,7 +220,7 @@ class BenchCollector:
         Unknown changes and failed reads are measured. The outer engine's GN
         args govern V8 when it is built inside Chromium.
         """
-        if engine.name != "v8":
+        if engine.name not in _V8_TREE_ENGINES:
             return True
         build_engine = build_engine or engine
         key = (engine.src_dir, commit_hash, build_engine.gn_args, self.cfg.platform)
@@ -423,11 +426,75 @@ class BenchCollector:
 
     # --- Build ---
 
+    def _patched_commit(
+        self, engine: EngineConfig, commit_hash: str, log: Path | None
+    ) -> str | None:
+        """A commit holding ``commit_hash`` with ``patch_ref`` merged onto it.
+
+        Built in the object database, not in the tree: checking out one
+        patched commit after another then rewrites only the files upstream
+        changed between them, where applying the patch to a fresh checkout
+        would touch the patch's files on every commit and rebuild whatever
+        includes them. None if the ref cannot be had or no longer merges;
+        the remedy for the latter is a newer ``patch_ref``.
+        """
+        src = engine.require_src_dir()
+        ref = engine.patch_ref
+
+        def git(args: str):
+            res = self._run(f"git {args}", cwd=src, capture=True, caffeinate=False)
+            if res.returncode != 0 and log is not None:
+                with open(log, "a") as f:
+                    f.write(f"$ git {args}\n{res.stdout}{res.stderr}\n")
+            return res
+
+        patch = git(f"rev-parse --verify --quiet {ref}^{{commit}}")
+        if patch.returncode != 0:
+            if git(f"fetch origin +{ref}:{ref}").returncode != 0:
+                self._log(error(f"  cannot fetch patch_ref {ref}"))
+                return None
+            patch = git(f"rev-parse --verify {ref}^{{commit}}")
+            if patch.returncode != 0:
+                return None
+        patch_hash = patch.stdout.strip()
+        tree = git(
+            f"merge-tree --write-tree --merge-base={patch_hash}^ "
+            f"{commit_hash} {patch_hash}"
+        )
+        if tree.returncode != 0:
+            self._log(error(f"  patch_ref {ref} does not merge onto {commit_hash[:8]}"))
+            return None
+        # A fixed identity and date: the same inputs give the same commit,
+        # and the box needs no git identity of its own.
+        commit = self._run(
+            f"git commit-tree {tree.stdout.split()[0]} -p {commit_hash} "
+            f"-m {shlex.quote(f'{commit_hash} with {patch_hash}')}",
+            cwd=src,
+            env={
+                **os.environ,
+                "GIT_AUTHOR_NAME": "slipstream",
+                "GIT_AUTHOR_EMAIL": "slipstream@localhost",
+                "GIT_AUTHOR_DATE": "@0 +0000",
+                "GIT_COMMITTER_NAME": "slipstream",
+                "GIT_COMMITTER_EMAIL": "slipstream@localhost",
+                "GIT_COMMITTER_DATE": "@0 +0000",
+            },
+            capture=True,
+            caffeinate=False,
+        )
+        if commit.returncode != 0:
+            return None
+        return commit.stdout.strip()
+
     def _apply_pre_build_patches(self, engine: EngineConfig):
         """Replace GCC_TREAT_WARNINGS_AS_ERRORS=YES with NO in xcconfig files."""
         src = engine.require_src_dir()
         if self.dry_run:
-            self._log(message(("Would patch: ", "yellow"), engine.pre_build_patches))
+            self._log(
+                message(
+                    ("Would patch: ", "yellow"), ", ".join(engine.pre_build_patches)
+                )
+            )
             return
         for rel_path in engine.pre_build_patches:
             path = src / rel_path
@@ -533,12 +600,20 @@ class BenchCollector:
         takes the edit back out.
         """
         src = engine.require_src_dir()
+        target = commit_hash
+        if engine.patch_ref:
+            if self.dry_run:
+                self._log(message(("Would merge: ", "yellow"), engine.patch_ref))
+            else:
+                target = self._patched_commit(engine, commit_hash, log)
+                if target is None:
+                    return BuildStepError("patch", 1)
         steps: list[tuple[str, str, bool]] = [
             # Move directly to the target revision, discarding tracked edits
             # from patches/pins without an intermediate reset. Keep untracked
             # build and package-manager state; clean -fd deletes Xcode's
             # xcshareddata/swiftpm even though WebKitBuild itself is ignored.
-            ("checkout", f"git checkout --force {commit_hash}", False),
+            ("checkout", f"git checkout --force {target}", False),
         ]
         for kind, cmd, caffeinate in steps:
             res = self._run(cmd + self._quiet(log), cwd=src, caffeinate=caffeinate)

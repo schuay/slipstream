@@ -116,6 +116,9 @@ def build_cfg_hash(engine: EngineConfig, inherited: str | None = None) -> str:
         "\n".join(engine.pre_build_patches),
         "\n".join(sorted(engine.run_set)),
     ]
+    if engine.patch_ref:
+        # Appended only when set, like the two below.
+        parts.append(f"patch_ref {engine.patch_ref}")
     if engine.embeds:
         # Where the inner engine goes is part of what was built. Appended
         # only when there is one, so an engine built from its own checkout
