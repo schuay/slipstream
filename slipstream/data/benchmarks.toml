@@ -72,5 +72,5 @@ report_format = "speedometer"
 # Overall line; the timeout is per tape.
 [walkman]
 names_file = "walkman_names.txt"
-tape_suffix = ".v8rec"
+tape_suffix = ".tape"
 timeout = "2m"

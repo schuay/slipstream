@@ -80,7 +80,7 @@ dir = "~/src/JetStream"
 # dir = "~/src/Speedometer"
 
 # Walkman tapes, played by the v8_walkman engine: a flat directory holding
-# <name>.v8rec for every name in slipstream's walkman_names.txt. Every box
+# <name>.tape for every name in slipstream's walkman_names.txt. Every box
 # that benches or delivers the suite configures it.
 # [benchmarks.walkman]
 # dir = "~/slipstream/tapes"

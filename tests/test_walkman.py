@@ -48,8 +48,8 @@ class TestParseSummary:
 PLAYER = """#!/bin/sh
 for last; do :; done
 case "$last" in
-  */bad.v8rec) echo "Load failed" >&2; exit 1 ;;
-  */mute.v8rec) exit 0 ;;
+  */bad.tape) echo "Load failed" >&2; exit 1 ;;
+  */mute.tape) exit 0 ;;
 esac
 echo "args: $*"
 size=$(wc -c < "$last" | tr -d ' ')
@@ -70,7 +70,7 @@ class TestRunner:
         tapes = tmp_path / "tapes"
         tapes.mkdir()
         for i, name in enumerate(names):
-            (tapes / f"{name}.v8rec").write_bytes(b"x" * (i + 1))
+            (tapes / f"{name}.tape").write_bytes(b"x" * (i + 1))
         res = tmp_path / "res"
         res.mkdir()
         return RunRequest(
@@ -82,7 +82,7 @@ class TestRunner:
                 name="walkman",
                 dir=tapes,
                 names=list(names),
-                tape_suffix=".v8rec",
+                tape_suffix=".tape",
                 timeout="10s",
             ),
             spec=RunSpec(
@@ -106,7 +106,7 @@ class TestRunner:
         assert len(result.scores) == 8
         assert not any(s.benchmark == "Overall" for s in result.scores)
         stdout = req.artifact("stdout", "txt").read_text()
-        assert f"args: --no-maglev {req.bench.dir}/a.v8rec" in stdout
+        assert f"args: --no-maglev {req.bench.dir}/a.tape" in stdout
 
     @pytest.mark.parametrize("broken", ["bad", "mute"])
     def test_one_failed_tape_fails_the_run(self, tmp_path, broken):
@@ -155,7 +155,7 @@ class TestConfig:
         assert "Overall" not in suite.names and len(set(suite.names)) == len(
             suite.names
         )
-        assert suite.tape_path("lichess") == tmp_path / "lichess.v8rec"
+        assert suite.tape_path("lichess") == tmp_path / "lichess.tape"
 
     def test_the_player_is_built_like_d8_plus_the_hooks(self, tmp_path):
         """The two series are compared, so they must differ in nothing else."""
