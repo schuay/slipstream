@@ -170,6 +170,7 @@ _BENCHMARK_ALIASES = {
     "js2": "jetstream2.slipstream",
     "js3": "jetstream3.slipstream",
     "sp3": "speedometer3.1.slipstream",
+    "walkman": "walkman.slipstream",
 }
 
 

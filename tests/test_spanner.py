@@ -138,6 +138,17 @@ class TestRowMapping:
         with pytest.raises(ValueError, match="no pinned mapping"):
             spanner.legacy_identity("v8 (v8_default)", "speedometer3.1.slipstream")
 
+    def test_walkman_labels(self):
+        # In trace_id from the first push on. The engine's own underscore
+        # must survive the round trip through the export's flags.
+        assert spanner.frontend_benchmark("walkman") == "walkman.slipstream"
+        flags = "v8_walkman_default"
+        assert spanner.variant_of("v8_walkman", flags) == "default"
+        assert spanner.frontend_variant("v8_walkman", "default") == flags
+        assert spanner.variant_label("v8_walkman", flags) == (
+            "v8_walkman (v8_walkman_default)"
+        )
+
     def test_variant_of_refuses_flags_without_the_engine_prefix(self):
         assert spanner.variant_of("v8", "v8_default") == "default"
         assert spanner.variant_of("jsc", "jsc_per_line_item") == "per_line_item"
