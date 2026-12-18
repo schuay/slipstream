@@ -187,7 +187,7 @@ class TestConfig:
 
         suite = self._load(tmp_path).benchmarks["walkman"]
         assert suite_cfg_hash(suite) != suite_cfg_hash(
-            replace(suite, tape_suffix=".tape")
+            replace(suite, tape_suffix=".v8rec")
         )
         assert suite_cfg_hash(suite) != suite_cfg_hash(
             replace(suite, names=suite.names[1:])
