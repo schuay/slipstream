@@ -673,16 +673,30 @@ class BusProtocol:
         return removed
 
     def migrate(self, owners, routes=()):
-        """Offline only. Resume per entry, keeping old names until all convert."""
+        """Offline only. Resume per entry, keeping old names until all convert.
+
+        On a bus that is already migrated, ``owners`` may add engines that
+        have no entries here; the owners of existing engines cannot change.
+        """
         local_uuid = self.bus_uuid()
         owners = {component(k): str(uuid.UUID(v)) for k, v in owners.items()}
         with self.lock():
             if (self.root / "ready.json").exists():
-                if self.ready()["owners"] != owners:
+                ready = self.ready()
+                current = ready["owners"]
+                if any(owners.get(e) != owner for e, owner in current.items()):
                     raise BusError("ownership change requires offline reconciliation")
+                added = [e for e in owners if e not in current]
+                for engine in added:
+                    if self.bus.keys(engine):
+                        raise BusError(
+                            f"cannot add an owner for {engine}: it has entries"
+                        )
                 self._recover_all_locked()
                 for route in routes:
                     for engine in route.engines:
+                        if engine in added:
+                            continue
                         progress = read(self.state_path("transfer", engine))
                         if (
                             progress["source"] != route.source_uuid
@@ -691,6 +705,16 @@ class BusProtocol:
                             raise BusError(
                                 "route change requires offline reconciliation"
                             )
+                if added:
+                    # Readiness last: until it names the new engines, nothing
+                    # reads their state, and a rerun writes it again.
+                    for engine in added:
+                        self._init_engine_locked(engine)
+                    self._init_routes_locked(routes, added)
+                    atomic_write(
+                        self.root / "ready.json",
+                        encoded({"schema": 4, "uuid": ready["uuid"], "owners": owners}),
+                    )
                 atomic_write(
                     self.root / "identity.json",
                     encoded({"uuid": local_uuid, "initialized": True}),
@@ -737,25 +761,7 @@ class BusProtocol:
                     migrated.append(key)
         with self.lock():
             for engine in owners:
-                state = self.bus.read_builder_state(engine)
-                keys = self.bus.keys(engine)
-                self._write("acceptance", engine, {"state": "empty"})
-                self._write(
-                    "retention",
-                    engine,
-                    {
-                        "highest_dropped": str(state.highest_dropped)
-                        if state.highest_dropped
-                        else None,
-                        "lowest_retained": str(keys[0]) if keys else None,
-                        "pending": [],
-                    },
-                )
-                self._write("upstream-loss", engine, {"highest_dropped": None})
-                bench = self.bus.read_bench_state(engine)
-                bench.blobs = []
-                bench.updated_at = time.time()
-                atomic_write(self.bus.bench_state_path(engine), state_to_json(bench))
+                self._init_engine_locked(engine)
             for path in self.bus.tmp_dir.glob("*"):
                 if path.is_file():
                     path.unlink()
@@ -765,24 +771,7 @@ class BusProtocol:
                 fsync_dir(self.bus.blobs_dir)
             if self.bus.tmp_dir.exists():
                 fsync_dir(self.bus.tmp_dir)
-            for route in routes:
-                for engine in route.engines:
-                    self._write(
-                        "transfer",
-                        engine,
-                        {
-                            "source": route.source_uuid,
-                            "destination": route.destination_uuid,
-                            "cursor": None,
-                            "acknowledged": None,
-                            "highest_skipped": None,
-                            "pending": None,
-                            "retry_after": 0,
-                            "failures": 0,
-                            "last_error": None,
-                            "conflict": False,
-                        },
-                    )
+            self._init_routes_locked(routes)
             atomic_write(
                 self.root / "ready.json",
                 encoded({"schema": 4, "uuid": local_uuid, "owners": owners}),
@@ -792,3 +781,48 @@ class BusProtocol:
                 encoded({"uuid": local_uuid, "initialized": True}),
             )
         return migrated
+
+    def _init_engine_locked(self, engine):
+        state = self.bus.read_builder_state(engine)
+        keys = self.bus.keys(engine)
+        self._write("acceptance", engine, {"state": "empty"})
+        self._write(
+            "retention",
+            engine,
+            {
+                "highest_dropped": str(state.highest_dropped)
+                if state.highest_dropped
+                else None,
+                "lowest_retained": str(keys[0]) if keys else None,
+                "pending": [],
+            },
+        )
+        self._write("upstream-loss", engine, {"highest_dropped": None})
+        bench = self.bus.read_bench_state(engine)
+        bench.blobs = []
+        bench.updated_at = time.time()
+        atomic_write(self.bus.bench_state_path(engine), state_to_json(bench))
+
+    def _init_routes_locked(self, routes, engines=None):
+        """Fresh transfer progress for the routes' engines, or for those of
+        them in ``engines``."""
+        for route in routes:
+            for engine in route.engines:
+                if engines is not None and engine not in engines:
+                    continue
+                self._write(
+                    "transfer",
+                    engine,
+                    {
+                        "source": route.source_uuid,
+                        "destination": route.destination_uuid,
+                        "cursor": None,
+                        "acknowledged": None,
+                        "highest_skipped": None,
+                        "pending": None,
+                        "retry_after": 0,
+                        "failures": 0,
+                        "last_error": None,
+                        "conflict": False,
+                    },
+                )

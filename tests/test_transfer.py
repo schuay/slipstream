@@ -569,6 +569,88 @@ def test_missing_progress_is_not_reset_by_migration(pair):
         src.migrate(src.ready()["owners"], [route])
 
 
+def test_migration_adds_an_owner_and_transfers_it(tmp_path, config, monkeypatch):
+    m3, m6 = BusProtocol(tmp_path / "m3"), BusProtocol(tmp_path / "m6")
+    owner, dest = m3.bus_uuid(), m6.bus_uuid()
+
+    def route(engines):
+        return TransferRoute(
+            "m3-to-m6",
+            engines,
+            BusSource("m3", str(m3.root)),
+            BusSource("m6", str(m6.root), ssh_host="m6"),
+            owner,
+            dest,
+        )
+
+    m3.migrate({"v8": owner}, [route(["v8"])])
+    m6.migrate({"v8": owner})
+    publication(m3, 1, b"v8")
+    config.bus = BusConfig(m3.root, owners={"v8": owner}, routes=[route(["v8"])])
+    remote_endpoint(m6, monkeypatch)
+    assert Coordinator(config).run(once=True)
+    v8_progress = read(m3.state_path("transfer", "v8"))
+    assert v8_progress["cursor"] == "1"
+
+    owners = {"v8": owner, "walkman": owner}
+    routes = [route(["v8", "walkman"])]
+    assert m3.migrate(owners, routes) == []
+    m6.migrate(owners)
+    assert m3.ready()["owners"] == m6.ready()["owners"] == owners
+    assert read(m3.state_path("transfer", "v8")) == v8_progress
+    assert read(m3.state_path("transfer", "walkman"))["cursor"] is None
+    # Rerunning with the same owners changes nothing.
+    m3.migrate(owners, routes)
+
+    publication(m3, 1, b"walkman", engine="walkman")
+    config.bus = BusConfig(m3.root, owners=owners, routes=routes)
+    assert Coordinator(config).run(once=True)
+    assert (
+        m6.bus.entry_path("walkman", 1).read_bytes()
+        == m3.bus.entry_path("walkman", 1).read_bytes()
+    )
+
+
+def test_migration_refuses_changed_or_removed_owners(pair):
+    import uuid
+
+    src, _ = pair
+    owner = src.ready()["uuid"]
+    with pytest.raises(BusError, match="ownership change"):
+        src.migrate({"v8": str(uuid.uuid4()), "walkman": owner})
+    with pytest.raises(BusError, match="ownership change"):
+        src.migrate({"walkman": owner})
+    assert src.ready()["owners"] == {"v8": owner}
+
+
+def test_migration_refuses_to_add_an_engine_with_entries(pair):
+    src, _ = pair
+    owner = src.ready()["uuid"]
+    entry = publication(src, 1)
+    path = src.bus.entry_path("walkman", 1)
+    path.parent.mkdir(parents=True)
+    path.write_text(replace(entry, engine="walkman").to_json())
+    with pytest.raises(BusError, match="has entries"):
+        src.migrate({"v8": owner, "walkman": owner})
+    assert src.ready()["owners"] == {"v8": owner}
+
+
+def test_interrupted_owner_addition_resumes(pair, monkeypatch):
+    src, _ = pair
+    owner = src.ready()["uuid"]
+    original = src._write
+    monkeypatch.setattr(
+        src, "_write", lambda *a: (_ for _ in ()).throw(OSError("interrupted"))
+    )
+    with pytest.raises(OSError):
+        src.migrate({"v8": owner, "walkman": owner})
+    assert src.ready()["owners"] == {"v8": owner}
+    monkeypatch.setattr(src, "_write", original)
+    src.migrate({"v8": owner, "walkman": owner})
+    assert src.ready()["owners"] == {"v8": owner, "walkman": owner}
+    assert src.keys("walkman") == []
+
+
 def test_endpoint_uuid_change_requires_reconciliation(pair, monkeypatch):
     import uuid
 

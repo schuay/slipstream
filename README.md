@@ -116,6 +116,11 @@ Both endpoints must run the same transfer protocol version; update both
 machines before restarting transfer. This upgrade does not require another
 bus migration.
 
+To add an engine to a migrated bus, name its owner in `[bus.owners]` on both
+machines and add it to the routes that carry it, stop all services, and run
+`slipstream bus migrate` on each. Only engines with no entries on the bus can
+be added; the owners of existing engines cannot change.
+
 ## Artifact archive
 
 `slipstream archive` keeps every build of a migrated bus forever on dumb
