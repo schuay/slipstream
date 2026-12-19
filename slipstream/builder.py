@@ -63,6 +63,8 @@ from .uptime import Monitor
 # the machine lock against the bencher, so it backs off to a multiple of the
 # poll interval.
 STALL_BACKOFF = 4
+# The build steps a patch_ref can fail.
+PATCH_REF_KINDS = ("patch", "compile")
 STALL_BACKOFF_CAP_SECS = 6 * 3600
 DEFAULT_INTERVAL_SECS = 1800.0
 # A cycle drains, but not forever: commits that keep landing must not keep it
@@ -749,11 +751,9 @@ class Builder:
             return BuildResult()
         state.publishing_paused_by_floor = False
 
-        burns = self.consecutive_burns(engine_name)
-        # An engine held on its patch_ref keeps stalled_since until it
-        # publishes, and backs off like one stalled on burns.
-        held = bool(engine.patch_ref) and state.stalled_since is not None
-        stalled = burns >= self.cfg.build.max_consecutive_burns or held
+        stalled = (
+            self.consecutive_burns(engine_name) >= self.cfg.build.max_consecutive_burns
+        )
         if stalled and not self._stall_window_open(state):
             # Still publish: this branch has already cleared the free-space
             # flag in memory, and an operator diagnosing the stall would
@@ -773,8 +773,27 @@ class Builder:
             self._publish_state(engine_name, state)
             return BuildResult()
 
+        if self._held(engine, job.key) and not self._stall_window_open(state):
+            state.in_flight = None
+            self._publish_state(engine_name, state)
+            return BuildResult()
+
         with self.collector.job_hooks("build", engine_name, job.key):
             return self._build_job(engine, job, state, stalled)
+
+    def _held(self, engine, key: CommitKey) -> bool:
+        """Whether ``key`` is a commit held on the engine's patch_ref: its
+        last attempt failed at the patch or the compile, see _record_failure.
+        Read from the failure row, so moving [build.from] past the commit
+        ends the hold."""
+        if not engine.patch_ref:
+            return False
+        row = self.store.get_build_state(engine.name, key)
+        return (
+            row is not None
+            and row["status"] == "infra_retry"
+            and row["kind"] in PATCH_REF_KINDS
+        )
 
     def _build_job(self, engine, job, state, stalled):
         engine_name = engine.name
@@ -1156,7 +1175,7 @@ class Builder:
         # an explicit retry, which would block the engine behind an old commit
         # the patch never applied to.
         patch_ref = self.cfg.engines[engine_name].patch_ref
-        held = bool(patch_ref) and kind in ("patch", "compile") and not was_retry
+        held = bool(patch_ref) and kind in PATCH_REF_KINDS and not was_retry
         # Packaging is this machine's business too, so it retries like the rest.
         if kind == "compile" and not held:
             status = "compile_failed"

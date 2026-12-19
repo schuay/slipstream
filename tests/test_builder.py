@@ -733,14 +733,15 @@ class TestFailureClassification:
         """A patch that stopped merging or compiling fails every later commit
         the same way, so none of them may be given up."""
         builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
-        builder.cfg.build.max_infra_attempts = 2
-        for _ in range(4):
+        builder.cfg.build.max_infra_attempts = 1
+        for _ in range(3):
             _open_stall_window(builder)
             builder.failures = [BuildStepError(kind, 1)]
             result = builder.build_one("v8")
             assert (result.key, result.status) == (K1(101), "infra_retry")
+            state = builder.bus.read_builder_state("v8")
+            assert state.stall_retry_after > time.time()
         assert builder.frontier("v8") == K1(100)
-        state = builder.bus.read_builder_state("v8")
         assert state.stalled_since is not None
         assert "refs/changes/01/1/1" in state.last_error
         # Backed off until the window opens; a success then releases it.
@@ -748,6 +749,34 @@ class TestFailureClassification:
         _open_stall_window(builder)
         assert builder.build_one("v8").published
         assert builder.bus.read_builder_state("v8").stalled_since is None
+
+    def _hold(self, builder):
+        builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
+        builder.cfg.build.max_infra_attempts = 1
+        builder.failures = [BuildStepError("patch", 1)]
+        assert builder.build_one("v8").status == "infra_retry"
+
+    def test_a_retry_during_a_hold_is_not_held(self, builder):
+        """It is attempted at once and given up as usual, so the engine
+        returns to the held commit."""
+        builder.build_one("v8")  # publishes 101
+        builder.failures = [BuildStepError("compile", 1)]
+        assert builder.build_one("v8").status == "compile_failed"  # 102
+        self._hold(builder)  # 103
+        builder.store.request_build_retry("v8", 102)
+        builder.failures = [BuildStepError("patch", 1)]
+        result = builder.build_one("v8")
+        assert (result.key, result.status) == (K1(102), "infra_burned")
+        _open_stall_window(builder)
+        assert builder.build_one("v8").key == K1(103)
+
+    def test_moving_the_start_past_a_held_commit_ends_the_hold(self, builder):
+        """Without waiting out the backoff, and with failures burning again."""
+        self._hold(builder)  # 101
+        builder.cfg.build.start_from["v8"] = K1(101)
+        builder.failures = [BuildStepError("sync", 1)]
+        result = builder.build_one("v8")
+        assert (result.key, result.status) == (K1(102), "infra_burned")
 
     def test_other_failures_of_a_patch_ref_engine_still_burn(self, builder):
         builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
