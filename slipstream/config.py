@@ -248,8 +248,9 @@ class EngineConfig:
     runtime: str = "shell"
     derives: str | None = None  # the inner engine whose entries this wraps
     # A commit merged onto every commit before it is built, for an engine
-    # whose sources have not landed: a ref to fetch from origin, or anything
-    # else git resolves to a commit.
+    # whose sources have not landed: a Gerrit patchset ref or a full hash,
+    # fetched from origin when the checkout lacks it. Neither can move, so
+    # the name in build_cfg_hash identifies what was built.
     patch_ref: str | None = None
 
     def __post_init__(self):
@@ -1033,6 +1034,11 @@ def _parse_runs(entries, engines, benchmarks, path: Path) -> list[RunSpec]:
             raise ValueError(
                 f"{where}: run_mode must be one of {list(RUN_MODES)}: {run_mode!r}"
             )
+        if run_mode and benchmarks[suite].has_tapes:
+            raise ValueError(
+                f"{where}: run_mode does not apply to {suite!r}; a tape suite "
+                "is always played one tape per process"
+            )
 
         runs = entry.get("runs", DEFAULT_RUNS)
         # bool is an int in Python; `runs = true` is a typo, not one run.
@@ -1064,12 +1070,14 @@ def _parse_runs(entries, engines, benchmarks, path: Path) -> list[RunSpec]:
 def _parse_patch_ref(engine: str, ref) -> str | None:
     if ref is None:
         return None
-    # It is interpolated into git command lines.
+    # It is interpolated into git command lines, and build_cfg_hash names
+    # it: a branch would move under the same hash.
     if not isinstance(ref, str) or not re.fullmatch(
-        r"[A-Za-z0-9_][A-Za-z0-9_./-]*", ref
+        r"refs/changes/\d+/\d+/\d+|[0-9a-f]{40}", ref
     ):
         raise ValueError(
-            f"[engines.{engine}] patch_ref must be a ref name or a commit hash: {ref!r}"
+            f"[engines.{engine}] patch_ref must be a patchset ref "
+            f"(refs/changes/NN/CHANGE/PATCHSET) or a full commit hash: {ref!r}"
         )
     return ref
 

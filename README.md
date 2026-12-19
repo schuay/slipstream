@@ -117,9 +117,12 @@ machines before restarting transfer. This upgrade does not require another
 bus migration.
 
 To add an engine to a migrated bus, name its owner in `[bus.owners]` on both
-machines and add it to the routes that carry it, stop all services, and run
-`slipstream bus migrate` on each. Only engines with no entries on the bus can
-be added; the owners of existing engines cannot change.
+machines and add it to the routes that carry it, stop all services on both,
+and run `slipstream bus migrate` on each. Restart services only after both
+are migrated: transfer started against a peer that does not know the engine
+records an ownership conflict for it, which a later migrate does not clear.
+Only engines with no entries on the bus can be added; the owners of existing
+engines cannot change.
 
 ## Artifact archive
 
@@ -439,7 +442,9 @@ sync wait, wall and CPU times as `Sync-Wait-Time`, `Wall-Time` and `CPU-Time`.
 A tape that fails to play fails the run, and there is no `Overall`: the tape
 set is expected to change. Until Walkman has landed in V8, `[engines.v8_walkman]`
 takes a `patch_ref`, the change that is merged onto each commit before it is
-built, and a checkout of its own.
+built, and a checkout of its own. Once the patch no longer merges or compiles,
+the builder holds that commit and stalls until `patch_ref` names a newer
+patchset. The tapes' contents are recorded as the suite's harness revision.
 
 How many times each commit is measured is a property of the `[[run]]` entry,
 `runs = N` (default 3), so `chrome`/`sp3` can take five rounds while

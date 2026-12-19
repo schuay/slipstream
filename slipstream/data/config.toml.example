@@ -50,9 +50,10 @@ src_dir = "~/src/WebKit"
 # V8's Walkman tape player, for the walkman suite. Until Walkman has landed
 # in V8 it needs a checkout of its own, not the one [engines.v8] builds in,
 # and patch_ref: the change, merged onto every commit before it is built. A
-# ref is fetched from origin when the checkout does not have it. When it no
-# longer merges the builds fail at the patch step until it names a newer
-# patchset.
+# patchset ref (or a full commit hash) is fetched from origin when the
+# checkout does not have it. When it no longer merges or compiles, the
+# builder stalls on that commit, without giving it up, until patch_ref names
+# a newer patchset.
 #
 # [engines.v8_walkman]
 # src_dir = "~/src/v8-walkman/v8"

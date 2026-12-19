@@ -79,6 +79,11 @@ class WalkmanRunner:
         suite = req.spec.suite
         stdout_file = req.artifact("stdout", "txt")
         stderr_file = req.artifact("stderr", "txt")
+        missing = [n for n in bench.names if not bench.tape_path(n).is_file()]
+        if missing:
+            # Before the first tape plays: the run is lost either way.
+            self._log(error(f"    No tape in {bench.dir} for: {', '.join(missing)}"))
+            return RunResult(False, [])
         scores: list[Score] = []
         with open(stdout_file, "w") as out_f, open(stderr_file, "w") as err_f:
             for i, name in enumerate(bench.names):

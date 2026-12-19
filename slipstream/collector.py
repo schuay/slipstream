@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -50,6 +51,8 @@ BuildStepError = namedtuple("BuildStepError", ["kind", "returncode"])
 
 # Engines built from V8's own tree, whose commits V8CommitFilter can judge.
 _V8_TREE_ENGINES = ("v8", "v8_walkman")
+
+_HASH_RE = re.compile(r"[0-9a-f]{40}")
 
 
 def outcome_status(outcome: BenchOutcome) -> str:
@@ -99,6 +102,8 @@ class BenchCollector:
         # Before every measurement; a seam so tests do not read pmset.
         self.cool_down: Callable[[Callable[[str], None]], float] = host.cool_down
         self._commit_relevance: dict[tuple, bool] = {}
+        # suite -> (the tapes' sizes and mtimes, the digest read at those)
+        self._tape_revs: dict[str, tuple[list, str]] = {}
 
     def _log(self, text):
         self.output(text)
@@ -440,21 +445,40 @@ class BenchCollector:
         """
         src = engine.require_src_dir()
         ref = engine.patch_ref
+        # A fixed identity and date for commit-tree: the same inputs give the
+        # same commit, and the box needs no git identity of its own.
+        env = {
+            **os.environ,
+            "GIT_AUTHOR_NAME": "slipstream",
+            "GIT_AUTHOR_EMAIL": "slipstream@localhost",
+            "GIT_AUTHOR_DATE": "@0 +0000",
+            "GIT_COMMITTER_NAME": "slipstream",
+            "GIT_COMMITTER_EMAIL": "slipstream@localhost",
+            "GIT_COMMITTER_DATE": "@0 +0000",
+        }
 
-        def git(args: str):
-            res = self._run(f"git {args}", cwd=src, capture=True, caffeinate=False)
-            if res.returncode != 0 and log is not None:
+        def git(args: str, expected: bool = False):
+            res = self._run(
+                f"git {args}", cwd=src, env=env, capture=True, caffeinate=False
+            )
+            if res.returncode != 0 and not expected and log is not None:
                 with open(log, "a") as f:
                     f.write(f"$ git {args}\n{res.stdout}{res.stderr}\n")
             return res
 
-        patch = git(f"rev-parse --verify --quiet {ref}^{{commit}}")
+        def fail(what: str) -> None:
+            self._log(error(f"  patch_ref {ref}: {what}"))
+
+        patch = git(f"rev-parse --verify --quiet {ref}^{{commit}}", expected=True)
         if patch.returncode != 0:
-            if git(f"fetch origin +{ref}:{ref}").returncode != 0:
-                self._log(error(f"  cannot fetch patch_ref {ref}"))
+            # A hash is fetched as such; it has no ref to land in.
+            refspec = ref if _HASH_RE.fullmatch(ref) else f"+{ref}:{ref}"
+            if git(f"fetch origin {refspec}").returncode != 0:
+                fail("cannot be fetched from origin")
                 return None
             patch = git(f"rev-parse --verify {ref}^{{commit}}")
             if patch.returncode != 0:
+                fail("is not a commit")
                 return None
         patch_hash = patch.stdout.strip()
         tree = git(
@@ -462,27 +486,19 @@ class BenchCollector:
             f"{commit_hash} {patch_hash}"
         )
         if tree.returncode != 0:
-            self._log(error(f"  patch_ref {ref} does not merge onto {commit_hash[:8]}"))
+            # 1 is a conflict; anything else, merge-tree itself failed.
+            fail(
+                f"does not merge onto {commit_hash[:8]}"
+                if tree.returncode == 1
+                else f"merge-tree failed (exit {tree.returncode})"
+            )
             return None
-        # A fixed identity and date: the same inputs give the same commit,
-        # and the box needs no git identity of its own.
-        commit = self._run(
-            f"git commit-tree {tree.stdout.split()[0]} -p {commit_hash} "
-            f"-m {shlex.quote(f'{commit_hash} with {patch_hash}')}",
-            cwd=src,
-            env={
-                **os.environ,
-                "GIT_AUTHOR_NAME": "slipstream",
-                "GIT_AUTHOR_EMAIL": "slipstream@localhost",
-                "GIT_AUTHOR_DATE": "@0 +0000",
-                "GIT_COMMITTER_NAME": "slipstream",
-                "GIT_COMMITTER_EMAIL": "slipstream@localhost",
-                "GIT_COMMITTER_DATE": "@0 +0000",
-            },
-            capture=True,
-            caffeinate=False,
+        commit = git(
+            f"commit-tree {tree.stdout.split()[0]} -p {commit_hash} "
+            f"-m {shlex.quote(f'{commit_hash} with {patch_hash}')}"
         )
         if commit.returncode != 0:
+            fail("commit-tree failed")
             return None
         return commit.stdout.strip()
 
@@ -950,6 +966,9 @@ class BenchCollector:
         """
         revs = {}
         for name, bench_cfg in self.cfg.benchmarks.items():
+            if bench_cfg.has_tapes:
+                revs[name] = self._tapes_rev(bench_cfg)
+                continue
             try:
                 res = self._run(
                     "git rev-parse --short HEAD",
@@ -965,6 +984,29 @@ class BenchCollector:
                 continue
             revs[name] = res.stdout.strip() if res.returncode == 0 else ""
         return revs
+
+    def _tapes_rev(self, bench_cfg) -> str:
+        """A digest of the tapes' contents, as the revision of a suite that
+        is a directory of files: a tape recorded again under its old name
+        moves it. Empty if a tape cannot be read."""
+        stamps = []
+        try:
+            for name in bench_cfg.names:
+                st = bench_cfg.tape_path(name).stat()
+                stamps.append((name, st.st_size, st.st_mtime_ns))
+            cached = self._tape_revs.get(bench_cfg.name)
+            if cached and cached[0] == stamps:
+                return cached[1]
+            total = hashlib.sha256()
+            for name in bench_cfg.names:
+                with open(bench_cfg.tape_path(name), "rb") as f:
+                    digest = hashlib.file_digest(f, "sha256").hexdigest()
+                total.update(f"{name} {digest}\n".encode())
+        except OSError:
+            return ""
+        rev = total.hexdigest()[:12]
+        self._tape_revs[bench_cfg.name] = (stamps, rev)
+        return rev
 
     # --- Frontier detection ---
 

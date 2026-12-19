@@ -115,10 +115,14 @@ class TestRunner:
         result = WalkmanRunner(**self.kw).run(self._req(tmp_path, ["a", broken, "c"]))
         assert not result.ok and result.scores == []
 
-    def test_a_missing_tape_fails_the_run(self, tmp_path):
+    def test_a_missing_tape_fails_the_run_before_any_plays(self, tmp_path):
         req = self._req(tmp_path, ["a"])
-        req.bench.names.append("bad")
-        assert not WalkmanRunner(**self.kw).run(req).ok
+        req.bench.names.append("absent")
+        logs = []
+        result = WalkmanRunner(log=logs.append, progress=lambda: None).run(req)
+        assert not result.ok and result.scores == []
+        assert any("absent" in str(m) for m in logs)
+        assert not req.artifact("stdout", "txt").exists()
 
 
 def _write(tmp_path, body):
@@ -134,13 +138,11 @@ class TestConfig:
         '[[run]]\nengine = "{engine}"\nsuite = "{suite}"\n'
     )
 
-    def _load(self, tmp_path, engine="v8_walkman", suite="walkman", extra=""):
-        return load_config(
-            _write(
-                tmp_path,
-                self.BASE.format(d=tmp_path, engine=engine, suite=suite, extra=extra),
-            )
-        )
+    def _load(
+        self, tmp_path, engine="v8_walkman", suite="walkman", extra="", extra_run=""
+    ):
+        body = self.BASE.format(d=tmp_path, engine=engine, suite=suite, extra=extra)
+        return load_config(_write(tmp_path, body + extra_run))
 
     def test_the_bundled_defaults(self, tmp_path):
         cfg = self._load(tmp_path)
@@ -173,11 +175,22 @@ class TestConfig:
         with pytest.raises(ValueError, match="has no tapes"):
             self._load(tmp_path, suite="js3")
 
+    def test_a_tape_suite_has_no_run_mode(self, tmp_path):
+        with pytest.raises(ValueError, match="run_mode does not apply"):
+            self._load(tmp_path, extra_run='run_mode = "per_benchmark"\n')
+
     def test_patch_ref_is_the_users_to_set(self, tmp_path):
         cfg = self._load(tmp_path, extra='patch_ref = "refs/changes/46/8978846/20"\n')
         assert cfg.engines["v8_walkman"].patch_ref == "refs/changes/46/8978846/20"
 
-    @pytest.mark.parametrize("ref", ["-x", "a b", "a;b", "$(x)", ""])
+    def test_patch_ref_may_be_a_full_hash(self, tmp_path):
+        cfg = self._load(tmp_path, extra=f"patch_ref = '{'a' * 40}'\n")
+        assert cfg.engines["v8_walkman"].patch_ref == "a" * 40
+
+    @pytest.mark.parametrize(
+        "ref",
+        ["-x", "a b", "a;b", "$(x)", "", "main", "refs/heads/cl", "abc1234"],
+    )
     def test_patch_ref_must_be_a_plain_ref(self, tmp_path, ref):
         with pytest.raises(ValueError, match="patch_ref"):
             self._load(tmp_path, extra=f"patch_ref = '{ref}'\n")
@@ -192,6 +205,38 @@ class TestConfig:
         assert suite_cfg_hash(suite) != suite_cfg_hash(
             replace(suite, names=suite.names[1:])
         )
+
+
+class TestTapeProvenance:
+    """The tapes are a directory of files with no revision of its own."""
+
+    def _collector(self, config, tmp_path):
+        for name in ("a", "b"):
+            (tmp_path / f"{name}.tape").write_bytes(name.encode())
+        config.benchmarks = {
+            "walkman": BenchmarkConfig(
+                name="walkman", dir=tmp_path, names=["a", "b"], tape_suffix=".tape"
+            )
+        }
+        return BenchCollector(config)
+
+    def test_the_revision_follows_the_tapes_contents(self, config, tmp_path):
+        c = self._collector(config, tmp_path)
+        rev = c.harness_revs()["walkman"]
+        assert rev and rev == c.harness_revs()["walkman"]
+        (tmp_path / "b.tape").write_bytes(b"recorded again")
+        assert c.harness_revs()["walkman"] not in ("", rev)
+
+    def test_a_tape_outside_the_set_does_not_move_it(self, config, tmp_path):
+        c = self._collector(config, tmp_path)
+        rev = c.harness_revs()["walkman"]
+        (tmp_path / "c.tape").write_bytes(b"c")
+        assert c.harness_revs()["walkman"] == rev
+
+    def test_an_unreadable_tape_is_an_empty_revision(self, config, tmp_path):
+        c = self._collector(config, tmp_path)
+        (tmp_path / "a.tape").unlink()
+        assert c.harness_revs() == {"walkman": ""}
 
 
 class TestCommitFilter:
@@ -245,6 +290,9 @@ class _Repo:
         return self.git("rev-parse", "HEAD")
 
 
+REF = "refs/changes/01/1/1"
+
+
 class TestPatchRef:
     """Upstream is a.cc and b.cc; the patch adds hooks.cc and edits b.cc."""
 
@@ -257,11 +305,12 @@ class TestPatchRef:
             "patch", {"hooks.cc": "hooks\n", "b.cc": "one\ntwo\nthree\nhook\n"}
         )
         repo.git("checkout", "-q", "main")
+        repo.git("update-ref", REF, repo.patch)
         repo.second = repo.commit("second", {"a.cc": "a2\n"})
         repo.third = repo.commit("third", {"a.cc": "a3\n"})
         return repo
 
-    def _engine(self, repo, patch_ref="cl"):
+    def _engine(self, repo, patch_ref=REF):
         return EngineConfig(
             "v8_walkman", repo.path, "true", "walkman", "", patch_ref=patch_ref
         )
@@ -308,7 +357,7 @@ class TestPatchRef:
 
     def test_a_ref_origin_lacks_is_a_patch_failure(self, config, repo):
         repo.git("remote", "add", "origin", ".")
-        engine = self._engine(repo, "refs/changes/01/1/1")
+        engine = self._engine(repo, "refs/changes/02/2/1")
         assert BenchCollector(config).build_at(engine, repo.second).kind == "patch"
 
     def test_a_missing_ref_is_fetched_from_origin(self, config, repo, tmp_path):
@@ -318,12 +367,44 @@ class TestPatchRef:
             check=True,
             capture_output=True,
         )
-        repo.git("update-ref", "refs/changes/01/1/1", repo.patch)
+        engine = EngineConfig("v8_walkman", clone, "true", "walkman", "", patch_ref=REF)
+        assert subprocess.run(["git", "rev-parse", REF], cwd=clone).returncode != 0
+        assert BenchCollector(config).build_at(engine, repo.second) is None
+        assert (clone / "hooks.cc").read_text() == "hooks\n"
+
+    def test_a_missing_hash_is_fetched_without_a_ref(self, config, repo, tmp_path):
+        repo.git("config", "uploadpack.allowAnySHA1InWant", "true")
+        clone = tmp_path / "clone"
+        subprocess.run(
+            # A URL: cloning a path would link every object, the patch too.
+            ["git", "clone", "-q", "--single-branch", f"file://{repo.path}", clone],
+            check=True,
+            capture_output=True,
+        )
+        refs = subprocess.check_output(["git", "for-each-ref"], cwd=clone)
+        missing = subprocess.run(
+            ["git", "cat-file", "-e", repo.patch], cwd=clone, capture_output=True
+        )
+        assert missing.returncode != 0
         engine = EngineConfig(
-            "v8_walkman", clone, "true", "walkman", "", patch_ref="refs/changes/01/1/1"
+            "v8_walkman", clone, "true", "walkman", "", patch_ref=repo.patch
         )
         assert BenchCollector(config).build_at(engine, repo.second) is None
         assert (clone / "hooks.cc").read_text() == "hooks\n"
+        assert subprocess.check_output(["git", "for-each-ref"], cwd=clone) == refs
+
+    def test_a_failure_names_its_cause(self, config, repo, tmp_path):
+        """A conflict and a merge-tree that could not run are different
+        problems; a root commit as the patch has no base to merge from."""
+        logs = []
+        c = BenchCollector(config)
+        c.output = logs.append
+        root = repo.git("rev-list", "--max-parents=0", "HEAD")
+        assert c._patched_commit(self._engine(repo, root), repo.second, None) is None
+        assert any("merge-tree failed" in str(m) for m in logs)
+        clash = repo.commit("clash", {"b.cc": "one\ntwo\nthree\nupstream\n"})
+        assert c._patched_commit(self._engine(repo), clash, None) is None
+        assert any("does not merge" in str(m) for m in logs)
 
     def test_a_dry_run_writes_no_objects(self, config, repo):
         before = repo.git("count-objects", "-v")
@@ -335,7 +416,7 @@ class TestPatchRef:
         plain = self._engine(repo, None)
         assert build_cfg_hash(self._engine(repo)) != build_cfg_hash(plain)
         assert build_cfg_hash(self._engine(repo)) != build_cfg_hash(
-            self._engine(repo, "cl2")
+            self._engine(repo, "refs/changes/01/1/2")
         )
         other = EngineConfig("v8_walkman", repo.path, "true", "walkman", "")
         assert build_cfg_hash(plain) == build_cfg_hash(other)
