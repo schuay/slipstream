@@ -749,9 +749,11 @@ class Builder:
             return BuildResult()
         state.publishing_paused_by_floor = False
 
-        stalled = (
-            self.consecutive_burns(engine_name) >= self.cfg.build.max_consecutive_burns
-        )
+        burns = self.consecutive_burns(engine_name)
+        # An engine held on its patch_ref keeps stalled_since until it
+        # publishes, and backs off like one stalled on burns.
+        held = bool(engine.patch_ref) and state.stalled_since is not None
+        stalled = burns >= self.cfg.build.max_consecutive_burns or held
         if stalled and not self._stall_window_open(state):
             # Still publish: this branch has already cleared the free-space
             # flag in memory, and an operator diagnosing the stall would
@@ -1148,8 +1150,15 @@ class Builder:
         message: str | None = None,
     ) -> BuildResult:
         kind = failure.kind
+        # With a patch_ref, a patch that no longer merges or compiles fails
+        # every commit from here on, and neither is told apart from the
+        # commit's own fault. Hold the commit instead of moving past it. Not
+        # an explicit retry, which would block the engine behind an old commit
+        # the patch never applied to.
+        patch_ref = self.cfg.engines[engine_name].patch_ref
+        held = bool(patch_ref) and kind in ("patch", "compile") and not was_retry
         # Packaging is this machine's business too, so it retries like the rest.
-        if kind == "compile":
+        if kind == "compile" and not held:
             status = "compile_failed"
             attempts = self.store.record_build_failure(
                 engine_name, key, status, kind, str(log_path)
@@ -1165,7 +1174,7 @@ class Builder:
                 engine_name, key, pending, kind, str(log_path)
             )
             status = pending
-            if stalled:
+            if stalled or held:
                 # While stalled the builder keeps trying without burning
                 # commits, or the guard against a permanent burn becomes a
                 # permanent stall.
@@ -1180,7 +1189,18 @@ class Builder:
                 self.store.set_build_status(engine_name, key, status)
         state.last_error = message or f"{kind} failed on {key} (attempt {attempts})"
         state.in_flight = None
-        if self.consecutive_burns(engine_name) >= self.cfg.build.max_consecutive_burns:
+        if held:
+            state.last_error = (
+                f"{kind} failed on {key} with patch_ref {patch_ref} "
+                f"(attempt {attempts}); held until it builds. Set a newer "
+                f"patch_ref, or raise [build.from] if the commit is at fault."
+            )
+            if state.stalled_since is None:
+                state.stalled_since = time.time()
+                self.log(warning(f"{engine_name}: stalled -- {state.last_error}"))
+        elif (
+            self.consecutive_burns(engine_name) >= self.cfg.build.max_consecutive_burns
+        ):
             if state.stalled_since is None:
                 state.stalled_since = time.time()
                 self.log(

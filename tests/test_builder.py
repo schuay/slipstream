@@ -728,6 +728,43 @@ class TestFailureClassification:
             assert result.status == ("infra_burned" if attempt == 3 else "infra_retry")
         assert builder.frontier("v8") == K1(101)
 
+    @pytest.mark.parametrize("kind", ["patch", "compile"])
+    def test_a_patch_ref_engine_holds_the_commit(self, builder, kind):
+        """A patch that stopped merging or compiling fails every later commit
+        the same way, so none of them may be given up."""
+        builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
+        builder.cfg.build.max_infra_attempts = 2
+        for _ in range(4):
+            _open_stall_window(builder)
+            builder.failures = [BuildStepError(kind, 1)]
+            result = builder.build_one("v8")
+            assert (result.key, result.status) == (K1(101), "infra_retry")
+        assert builder.frontier("v8") == K1(100)
+        state = builder.bus.read_builder_state("v8")
+        assert state.stalled_since is not None
+        assert "refs/changes/01/1/1" in state.last_error
+        # Backed off until the window opens; a success then releases it.
+        assert builder.build_one("v8").key is None
+        _open_stall_window(builder)
+        assert builder.build_one("v8").published
+        assert builder.bus.read_builder_state("v8").stalled_since is None
+
+    def test_other_failures_of_a_patch_ref_engine_still_burn(self, builder):
+        builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
+        builder.cfg.build.max_infra_attempts = 1
+        builder.failures = [BuildStepError("sync", 1)]
+        assert builder.build_one("v8").status == "infra_burned"
+
+    def test_a_failed_retry_of_a_patch_ref_engine_is_not_held(self, builder):
+        """An old commit the patch never applied to must not block the engine."""
+        builder.failures = [BuildStepError("compile", 1)]
+        builder.build_one("v8")
+        builder.cfg.engines["v8"].patch_ref = "refs/changes/01/1/1"
+        builder.store.request_build_retry("v8", 101)
+        builder.failures = [BuildStepError("compile", 1)]
+        assert builder.build_one("v8").status == "compile_failed"
+        assert builder.next_job("v8").key == K1(102)
+
     def test_a_success_clears_the_failure_row(self, builder):
         builder.failures = [BuildStepError("sync", 1)]
         builder.build_one("v8")
