@@ -84,7 +84,7 @@ class SpannerSession:
         handle = spanner.begin_import(
             self.db, batch.bot, attempt, batch.digest, write=write
         )
-        self.db.write(groups)
+        spanner.write_staging(self.db, groups)
         count = len(batch.rows)
         spanner.finish_import(self.db, handle, count)
         self.log(f"staged bot={batch.bot} attempt={attempt} rows={count}")

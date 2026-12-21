@@ -10,6 +10,7 @@ Runs only when SPANNER_EMULATOR_HOST is set, e.g.
 
 from __future__ import annotations
 
+import math
 import os
 import uuid
 
@@ -713,3 +714,61 @@ def test_benchmarks_v2_mirrors_benchmarks_and_holds_embedded_points(db):
     spanner.rebuild_bot(db, "bot1")
     assert not [k for k in _benchmarks(db) if k[0] == "bot1"]
     assert not [k for k in _benchmarks_v2(db) if k[0] == "bot1"]
+
+
+def _tapes(commit, **times):
+    return _csv(
+        *(
+            {
+                "engine": "v8_walkman",
+                "suite": "walkman",
+                "flags": "v8_walkman_default",
+                "commit_id": str(commit),
+                "benchmark": tape,
+                "metric": "Total-Time",
+                "score": str(time),
+            }
+            for tape, time in times.items()
+        )
+    )
+
+
+def test_walkman_total_is_chained_across_tape_set_changes(db):
+    def totals():
+        return dict(
+            db.query(
+                f"SELECT commit_number, mean FROM {spanner.AGG_TABLE_V2}"
+                " WHERE benchmark = 'walkman.slipstream' AND test = 'Total'"
+                " AND submetric = 'Time'"
+            )
+        )
+
+    def tapes(commit):
+        rows = db.query(
+            f"SELECT test FROM {spanner.SAMPLES_TABLE}"
+            " WHERE suite = 'walkman' AND commit_number = %s ORDER BY test",
+            [commit],
+        )
+        return [r[0] for r in rows]
+
+    spanner.push_csv(db, "bot1", _tapes(100, a=4, b=9, gone=1000))
+    assert totals() == {100: pytest.approx(math.pow(36000, 1 / 3))}
+    level = totals()[100]
+
+    # A changed set does not step; the shared tapes did not move.
+    spanner.push_csv(db, "bot1", _tapes(101, a=4, b=9, new=0.5))
+    assert totals()[101] == pytest.approx(level)
+    spanner.push_csv(db, "bot1", _tapes(102, a=8, b=18, new=1))
+    assert totals()[102] == pytest.approx(2 * level)
+
+    # An earlier commit and one between two measured ones link to a neighbour.
+    spanner.push_csv(db, "bot1", _tapes(99, a=2, b=9, gone=1000))
+    assert totals()[99] == pytest.approx(level / math.pow(2, 1 / 3))
+    assert totals()[100] == pytest.approx(level)
+
+    # Measured again under the new set, a commit loses the removed tape.
+    spanner.push_csv(db, "bot1", _tapes(100, a=4, b=9, new=0.5))
+    assert tapes(100) == ["a", "b", "new"]
+    assert tapes(99) == ["a", "b", "gone"]
+    assert totals()[100] == pytest.approx(level)
+    assert totals()[102] == pytest.approx(2 * level)

@@ -172,6 +172,11 @@ _BENCHMARK_ALIASES = {
     "sp3": "speedometer3.1.slipstream",
     "walkman": "walkman.slipstream",
 }
+# Suites whose set of tests changes over time. Their Total is a chained
+# geomean (see _chained_totals), and a push replaces a commit's samples
+# rather than adding to them, so that the tests present at a commit are
+# the set it was last measured under.
+_CHAINED_SUITES = ("walkman",)
 
 
 class SpannerDb:
@@ -284,6 +289,15 @@ class SpannerDb:
             self._log(
                 f"write complete chunk={i // chunk + 1} elapsed={time.monotonic() - started:.3f}s"
             )
+
+    def delete_prefixes(self, table: str, prefixes: list[tuple]) -> None:
+        """Delete every row whose primary key starts with one of ``prefixes``."""
+        from google.cloud.spanner_v1 import KeyRange, KeySet
+
+        ranges = [KeyRange(start_closed=list(p), end_closed=list(p)) for p in prefixes]
+        with self._database.batch() as batch:
+            batch.delete(table, KeySet(ranges=ranges))
+        self._log(f"delete table={table} prefixes={len(prefixes)}")
 
     def close(self) -> None:
         errors = []
@@ -667,6 +681,26 @@ def staging_groups(db, records, bot: str, *, write: str = "both") -> list[tuple]
     return groups
 
 
+def write_staging(db, groups: list[tuple]) -> None:
+    """Write what :func:`staging_groups` mapped.
+
+    The samples of a chained suite's groups are deleted first: a push
+    carries everything measured for a commit, and a test that is no longer
+    in the suite must not stay behind. The delete and the write are separate
+    commits; the caller's open import record keeps refresh away in between.
+    """
+    stale = [
+        r[:6]
+        for table, _, rows in groups
+        if table == DIRTY_TABLE
+        for r in rows
+        if r[1] in _CHAINED_SUITES
+    ]
+    if stale:
+        db.delete_prefixes(SAMPLES_TABLE, stale)
+    db.write(groups)
+
+
 def stage_records(db, records, bot: str, *, write: str = "both") -> int:
     """Upsert one push's records into the staging tables ``write`` names.
 
@@ -675,7 +709,7 @@ def stage_records(db, records, bot: str, *, write: str = "both") -> int:
     sample without its previous-design row or the other way round.
     """
     records = list(records)
-    db.write(staging_groups(db, records, bot, write=write))
+    write_staging(db, staging_groups(db, records, bot, write=write))
     return len(records)
 
 
@@ -835,42 +869,150 @@ def _geomean_totals(rows: list[tuple]) -> list[tuple]:
             have_total.add(key)
         elif r[9] is not None and r[9] > 0:
             groups[key].append(r)
-    out = []
-    for key, items in groups.items():
-        if key in have_total:
-            continue
-        bot, benchmark, variant, commit, *embedder = key
+    return [
+        _geomean_row(items, "")
+        for key, items in groups.items()
+        if key not in have_total
+    ]
 
-        def geo(col, floor=None):
-            # fsum is exactly rounded, so the result does not depend on the
-            # order the line items came out of SQL or on the Python version
-            # (plain sum is naive before 3.12 and compensated after); the two
-            # staging designs return items in different orders, and a Total
-            # must not differ by an ulp between them.
-            vals = [r[col] if floor is None else max(r[col], floor) for r in items]
-            return math.exp(math.fsum(math.log(v) for v in vals) / len(vals))
 
-        times = [r[6] for r in items if r[6] is not None]
-        hashes = [r[7] for r in items if r[7] is not None]
-        out.append(
-            (
-                bot,
-                benchmark,
-                "Total",
-                "",
-                variant,
-                commit,
-                min(times) if times else None,
-                min(hashes) if hashes else None,
-                "slipstream",
-                geo(9),
-                geo(10, 1e-9),
-                geo(11, 1e-9),
-                0.0,
-                min(r[13] for r in items),
-                *embedder,
-            )
+def _geomean(vals) -> float:
+    # fsum is exactly rounded, so the result does not depend on the order the
+    # line items came out of SQL or on the Python version (plain sum is naive
+    # before 3.12 and compensated after); the two staging designs return
+    # items in different orders, and a Total must not differ by an ulp
+    # between them.
+    vals = list(vals)
+    return math.exp(math.fsum(math.log(v) for v in vals) / len(vals))
+
+
+def _geomean_row(items: list[tuple], submetric: str, divisor: float = 1.0) -> tuple:
+    """The Total row of one group's line items: their geomean over ``divisor``."""
+    first = items[0]
+    times = [r[6] for r in items if r[6] is not None]
+    hashes = [r[7] for r in items if r[7] is not None]
+    return (
+        first[0],
+        first[1],
+        "Total",
+        submetric,
+        first[4],
+        first[5],
+        min(times) if times else None,
+        min(hashes) if hashes else None,
+        "slipstream",
+        _geomean(r[9] for r in items) / divisor,
+        _geomean(max(r[10], 1e-9) for r in items) / divisor,
+        _geomean(max(r[11], 1e-9) for r in items) / divisor,
+        0.0,
+        min(r[13] for r in items),
+        *first[_EMBEDDER_POS:],
+    )
+
+
+def _stored_totals(db, table: str, prefix: tuple, nums: list[int]) -> dict[int, float]:
+    """Stored chained Totals a dirty commit of ``nums`` may link to.
+
+    The last one before the dirty span, the first one after it, and those
+    inside it that are not dirty themselves.
+    """
+    bot, suite, engine, variant, embedder = prefix
+    where = (
+        "bot = %s AND benchmark = %s AND test = 'Total' AND submetric = 'Time'"
+        " AND variant = %s AND mean > 0"
+    )
+    params = [bot, frontend_benchmark(suite), frontend_variant(engine, variant)]
+    if table == AGG_TABLE_V2:
+        where += " AND embedder_number = %s"
+        params.append(embedder)
+    select = f"SELECT commit_number, mean FROM {table} WHERE {where}"
+    lo, hi = nums[0], nums[-1]
+    found = db.query(
+        f"{select} AND commit_number < %s ORDER BY commit_number DESC LIMIT 1",
+        [*params, lo],
+    )
+    found += db.query(
+        f"{select} AND commit_number > %s ORDER BY commit_number LIMIT 1",
+        [*params, hi],
+    )
+    if hi - lo >= len(nums):
+        found += db.query(
+            f"{select} AND commit_number > %s AND commit_number < %s"
+            " AND commit_number NOT IN UNNEST(%s)",
+            [*params, lo, hi, nums],
         )
+    return dict(found)
+
+
+def _time_items(rows: list[tuple]) -> dict[int, dict[str, tuple]]:
+    """The line items a chained Total is made of, by commit and test."""
+    items: dict[int, dict[str, tuple]] = defaultdict(dict)
+    for r in rows:
+        if r[2] != "Total" and r[3] == "Time" and r[9] is not None and r[9] > 0:
+            items[r[5]][r[2]] = r
+    return items
+
+
+def _chained_totals(
+    db, prefix: tuple, nums: list[int], rows: list[tuple], into: str
+) -> list[tuple]:
+    """Total rows for the dirty commits ``nums`` of one chained-suite group.
+
+    The suite's tests change over time, so a plain geomean of the line
+    items would step at every change. Total is a chained index instead: the
+    geomean of a commit's times over a divisor. A commit takes its divisor
+    from a neighbour, the nearest commit with a Total on either side. One
+    measured under the same tests gives its divisor as is. Otherwise the
+    divisor is corrected so that the ratio of the two Totals is the geomean
+    of the ratios of the tests they share. The first commit of a group has
+    divisor 1, and so does one sharing no test with its neighbours. The
+    level therefore has no unit; only ratios within a series mean anything.
+
+    A neighbour's divisor is not stored: it is its line items' geomean over
+    its Total, the one from the aggregate table and the others from samples.
+    Those reads are all the earlier state the chain needs, and what a table
+    of divisors would replace if they proved too slow.
+
+    ``rows`` are the group's aggregated line items at ``nums``. Dirty commits
+    are linked in commit order, so one refresh over a whole series gives the
+    same Totals as one refresh per commit in order.
+    """
+    items = _time_items(rows)
+    stored = _stored_totals(db, _agg_tables(into)[-1], prefix, sorted(nums))
+    # A dirty commit's neighbour before it is one already computed here when
+    # that is nearer than a stored one; the one after it is always stored.
+    neighbours = {}
+    known = set(stored)
+    for commit in sorted(items):
+        before = max((c for c in known if c < commit), default=None)
+        after = min((c for c in stored if c > commit), default=None)
+        neighbours[commit] = [c for c in (before, after) if c is not None]
+        known.add(commit)
+    means = {c: {t: r[9] for t, r in tests.items()} for c, tests in items.items()}
+    wanted = {c for linked in neighbours.values() for c in linked if c in stored}
+    if wanted:
+        fetched = _time_items(aggregate_samples(db, *prefix, commits=sorted(wanted)))
+        for c, tests in fetched.items():
+            means[c] = {t: r[9] for t, r in tests.items()}
+
+    divisors: dict[int, float] = {}
+    out = []
+    for commit, linked in neighbours.items():
+        here = means[commit]
+        linked = [c for c in linked if here.keys() & means.get(c, {}).keys()]
+        linked.sort(key=lambda c: means[c].keys() != here.keys())
+        divisor = 1.0
+        if linked:
+            there = means[linked[0]]
+            divisor = divisors.get(linked[0]) or (
+                _geomean(there.values()) / stored[linked[0]]
+            )
+            if there.keys() != here.keys():
+                common = here.keys() & there.keys()
+                divisor *= _geomean(here.values()) / _geomean(here[t] for t in common)
+                divisor /= _geomean(there.values()) / _geomean(there[t] for t in common)
+        divisors[commit] = divisor
+        out.append(_geomean_row(list(items[commit].values()), "Time", divisor))
     return out
 
 
@@ -1118,7 +1260,10 @@ def _refresh_samples(db, into: str = "both") -> str | None:
         prefixes[tuple(prefix)].append(commit)
     rows = []
     for prefix, nums in sorted(prefixes.items()):
-        rows += aggregate_samples(db, *prefix, commits=nums)
+        items = aggregate_samples(db, *prefix, commits=nums)
+        rows += items
+        if prefix[1] in _CHAINED_SUITES:
+            rows += _chained_totals(db, prefix, nums, items, into)
     rows += _geomean_totals(rows)
     if rows:
         _upsert_aggregates(db, rows, into)
@@ -1235,7 +1380,7 @@ def push_csv(
     handle = begin_import(
         db, bot, identity_digest(bot + ":" + digest), digest, write=write
     )
-    db.write(groups)
+    write_staging(db, groups)
     finish_import(db, handle, len(records))
     return summary_line(
         bot,

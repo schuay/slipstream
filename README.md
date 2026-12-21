@@ -440,7 +440,11 @@ player, one tape per process; the pairing is refused with any other engine or
 suite. Each tape's main-thread active time is stored as `Total-Time`, and its
 sync wait, wall and CPU times as `Sync-Wait-Time`, `Wall-Time` and `CPU-Time`.
 A tape that fails to play fails the run, and there is no `Overall`: the tape
-set is expected to change. Until Walkman has landed in V8, `[engines.v8_walkman]`
+set is expected to change. Spanner gets a `Total` instead, a chained geomean
+of the tapes' `Total-Time`: across a change of the tape set it moves by the
+geomean of the ratios of the tapes on both sides, so adding or removing a tape
+does not step the series. Its level has no unit; only ratios within the series
+mean anything. Until Walkman has landed in V8, `[engines.v8_walkman]`
 takes a `patch_ref`, the change that is merged onto each commit before it is
 built, and a checkout of its own. Once the patch no longer merges or compiles,
 the builder holds that commit and stalls until `patch_ref` names a newer
