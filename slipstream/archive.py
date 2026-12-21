@@ -53,6 +53,7 @@ RETRY_MIN_SECS = 60
 RETRY_MAX_SECS = 3600
 # A missing key or ssh agent must fail the run rather than hang it.
 SSH = "ssh -o BatchMode=yes"
+DRY_RUN_TIMEOUT_SECS = 60
 
 
 class ArchiveError(RuntimeError):
@@ -171,21 +172,36 @@ class Archiver:
     # --- rsync ---
 
     def wake(self) -> None:
-        """Wake a target that sleeps between runs and wait for its sshd."""
+        """Wake a target that sleeps between runs and wait until it takes a
+        dry run: its sshd accepts connections before logins work."""
         archive = self.archive
         if archive.mac is None:
             return
         if self._endpoint is None:
             self._endpoint = wol.ssh_endpoint(archive.host)
         address, port = self._endpoint
-        if not wol.wake(archive.mac, address, port, archive.wake_wait, self.log):
+
+        def probe() -> str | None:
+            try:
+                self.dry_run()
+            except OSError as exc:
+                return str(exc)
+            return None
+
+        failure = wol.wake(
+            archive.mac, address, port, archive.wake_wait, self.log, probe=probe
+        )
+        if failure is not None:
             raise OSError(
-                f"{address}:{port} unreachable {archive.wake_wait:.0f}s "
-                f"after Wake-on-LAN"
+                f"{address}:{port} not ready {archive.wake_wait:.0f}s "
+                f"after Wake-on-LAN: {failure}"
             )
 
     def rsync(self, *args: str) -> None:
         self.wake()
+        self._rsync(*args)
+
+    def _rsync(self, *args: str, timeout: float | None = None) -> None:
         command = [
             "rsync",
             "-r",
@@ -201,30 +217,47 @@ class Archiver:
             # A target whose default rsync predates --fsync (Synology's).
             command.append(f"--rsync-path={self.archive.remote_rsync_path}")
         command.extend(args)
-        result = self.runner(
-            command,
-            stdin=subprocess.DEVNULL,
-            capture_output=True,
-            text=True,
-            pass_fds=staging_fds(),
-        )
+        try:
+            result = self.runner(
+                command,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                text=True,
+                pass_fds=staging_fds(),
+                timeout=timeout,
+            )
+        except subprocess.TimeoutExpired:
+            raise OSError(f"rsync timed out after {timeout:.0f}s") from None
         if result.returncode != 0:
             raise OSError(
                 f"rsync exited {result.returncode}: "
                 f"{(result.stderr or '').strip() or 'no error output'}"
             )
 
+    def dry_run(self) -> None:
+        """Transfer nothing: ssh, rsync with --fsync on both ends and the
+        target path."""
+        with tempfile.TemporaryDirectory() as empty:
+            self._rsync(
+                "--dry-run",
+                f"{empty}/",
+                f"{self.target_dir()}/",
+                timeout=DRY_RUN_TIMEOUT_SECS,
+            )
+
     def probe(self) -> None:
-        """rsync with --fsync on both ends, ssh and the target path.
+        """Refuse a target that cannot take a transfer.
 
         Probed rather than parsed from version output: --fsync needs rsync
         3.2.4 or later on the target as well as here.
         """
-        with tempfile.TemporaryDirectory() as empty:
-            try:
-                self.rsync("--dry-run", f"{empty}/", f"{self.target_dir()}/")
-            except OSError as exc:
-                raise ArchiveError(f"archive target probe failed: {exc}") from exc
+        try:
+            if self.archive.mac is None:
+                self.dry_run()
+            else:
+                self.wake()  # ends with the same dry run
+        except OSError as exc:
+            raise ArchiveError(f"archive target probe failed: {exc}") from exc
 
     def target_dir(self) -> str:
         return self.archive.target.rstrip("/") or "/"

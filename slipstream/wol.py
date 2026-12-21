@@ -46,11 +46,15 @@ def wake(
     wait: float,
     log=print,
     *,
+    probe=None,
     interval: float = 5.0,
-) -> bool:
-    """Send magic packets until ``address`` accepts connections on ``port``.
+) -> str | None:
+    """Send magic packets until ``address`` accepts connections on ``port``
+    and ``probe``, which returns an error or None, succeeds.
 
-    Returns False if it does not within ``wait`` seconds.
+    Returns None once ready, else the last failure after ``wait`` seconds.
+    sshd can accept connections before the host serves logins, so an open
+    port alone does not mean ready.
     """
     deadline = time.monotonic() + wait
     waiting = False
@@ -62,11 +66,16 @@ def wake(
             log(f"wol: {exc}")
         try:
             with socket.create_connection((address, port), timeout=interval):
-                return True
-        except OSError:
-            if time.monotonic() >= deadline:
-                return False
-            if not waiting:
-                log(f"waiting up to {wait:.0f}s for {address}:{port} to wake")
-                waiting = True
-            time.sleep(interval)
+                pass
+        except OSError as exc:
+            failure = f"unreachable: {exc.strerror or exc}"
+        else:
+            failure = probe() if probe else None
+            if failure is None:
+                return None
+        if time.monotonic() >= deadline:
+            return failure
+        if not waiting:
+            log(f"waiting up to {wait:.0f}s for {address}:{port}: {failure}")
+            waiting = True
+        time.sleep(interval)

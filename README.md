@@ -138,7 +138,7 @@ at = "03:00"                         # optional, local time; whole days only
 bwlimit = "50m"                      # optional, rsync --bwlimit
 remote_rsync_path = "/opt/bin/rsync" # optional, rsync --rsync-path on the target
 mac = "00:11:22:33:44:55"            # optional, send Wake-on-LAN first
-wake_wait = 300                      # seconds to wait for the target to wake
+wake_wait = 300                      # seconds until the target must be ready
 ```
 
 Objects land under `objects/<aa>/<name>` and the exact manifest bytes under
@@ -153,8 +153,10 @@ older (Synology's) needs `remote_rsync_path` naming a newer one there. With
 `mac`, a target that sleeps between runs is sent Wake-on-LAN before every
 transfer (it must be on this machine's broadcast domain) and given
 `wake_wait` seconds to accept connections on the address and port ssh
-resolves for it; a target that stays down fails the run, which is retried
-with backoff. Run `slipstream archive --once`
+resolves for it and then to take an rsync dry run into the target: sshd
+accepts connections before a booting NAS serves logins. A target that is
+not ready in time fails the run, which is retried with backoff. Run
+`slipstream archive --once`
 for the first upload, then the daemon from `launchd/`.
 
 ## Gated retention

@@ -1,9 +1,11 @@
 # Copyright 2026 The slipstream developers
 # SPDX-License-Identifier: MIT
 
+import functools
 import hashlib
 import json
 import shutil
+import socket
 import subprocess
 import time
 import uuid
@@ -227,16 +229,16 @@ class RemoteRsync(FakeRsync):
 
 @pytest.fixture
 def wake(monkeypatch):
-    """Stub Wake-on-LAN; ``wake.up`` is whether the target answers."""
+    """Stub Wake-on-LAN; ``wake.up`` is whether the target's port answers."""
     wake = SimpleNamespace(up=True, calls=[], resolved=[])
 
     def ssh_endpoint(host):
         wake.resolved.append(host)
         return "192.0.2.7", 2222
 
-    def fake(mac, address, port, wait, log):
+    def fake(mac, address, port, wait, log, probe):
         wake.calls.append((mac, address, port, wait))
-        return wake.up
+        return probe() if wake.up else "unreachable: timed out"
 
     monkeypatch.setattr(archive_mod.wol, "ssh_endpoint", ssh_endpoint)
     monkeypatch.setattr(archive_mod.wol, "wake", fake)
@@ -260,8 +262,8 @@ def test_target_is_woken_before_every_rsync(protocol, target, wake):
     )
     assert archiver.run(once=True)
     woken = ("00:11:22:33:44:55", "192.0.2.7", 2222, 60)
-    # The probe, the objects, the manifests.
-    assert wake.calls == [woken, "rsync"] * 3
+    # The probe, then the objects and the manifests, each after a dry run.
+    assert wake.calls == [woken, "rsync"] + [woken, "rsync", "rsync"] * 2
     assert wake.resolved == ["nas"]
     assert archive_cursor(protocol, "v8") == CommitKey.of(1)
 
@@ -271,7 +273,10 @@ def test_target_that_stays_down_fails_the_run(protocol, target, wake):
     runner = RemoteRsync()
     archiver = make(protocol, f"nas:{target}", runner=runner, mac="00:11:22:33:44:55")
     wake.up = False
-    with pytest.raises(ArchiveError, match="192.0.2.7:2222 unreachable 300s"):
+    with pytest.raises(
+        ArchiveError,
+        match="192.0.2.7:2222 not ready 300s after Wake-on-LAN: unreachable",
+    ):
         archiver.run(once=True)
     assert not archiver.run_engine("v8")
     assert not runner.calls
@@ -280,6 +285,72 @@ def test_target_that_stays_down_fails_the_run(protocol, target, wake):
     wake.up = True
     assert archiver.run_engine("v8")
     assert archive_cursor(protocol, "v8") == CommitKey.of(1)
+
+
+class BootingRsync(RemoteRsync):
+    """A target whose sshd answers before it takes transfers."""
+
+    def __init__(self, failures):
+        super().__init__()
+        self.failures = failures
+
+    def __call__(self, command, **kwargs):
+        if self.failures:
+            self.calls.append(command)
+            failure = self.failures.pop(0)
+            if isinstance(failure, Exception):
+                raise failure
+            return subprocess.CompletedProcess(command, 255, "", failure)
+        return super().__call__(command, **kwargs)
+
+
+@pytest.fixture
+def listening(monkeypatch):
+    """Wake-on-LAN against a port that answers, without the retry delay."""
+    wake = archive_mod.wol.wake
+    with socket.socket() as server:
+        server.bind(("127.0.0.1", 0))
+        server.listen()
+        endpoint = server.getsockname()
+        monkeypatch.setattr(archive_mod.wol, "send", lambda mac: None)
+        monkeypatch.setattr(archive_mod.wol, "ssh_endpoint", lambda host: endpoint)
+        monkeypatch.setattr(
+            archive_mod.wol, "wake", functools.partial(wake, interval=0.01)
+        )
+        yield endpoint
+
+
+def test_wake_waits_until_the_target_takes_a_dry_run(protocol, target, listening):
+    publish(protocol, 1, {"out": b"one"})
+    timeout = subprocess.TimeoutExpired("rsync", archive_mod.DRY_RUN_TIMEOUT_SECS)
+    runner = BootingRsync(["Permission denied (publickey).", timeout])
+    archiver = make(protocol, f"nas:{target}", runner=runner, mac="00:11:22:33:44:55")
+    assert archiver.run(once=True)
+    assert archive_cursor(protocol, "v8") == CommitKey.of(1)
+    # Two failed dry runs, the one that passed, then per upload a dry run
+    # and the transfer.
+    assert ["--dry-run" in c for c in runner.calls] == [True] * 4 + [False, True, False]
+    port = listening[1]
+    assert archiver.logs[0] == (
+        f"waiting up to 300s for 127.0.0.1:{port}: "
+        f"rsync exited 255: Permission denied (publickey)."
+    )
+
+
+def test_target_that_never_takes_a_dry_run_fails_the_run(protocol, target, listening):
+    publish(protocol, 1, {"out": b"one"})
+    timeout = subprocess.TimeoutExpired("rsync", archive_mod.DRY_RUN_TIMEOUT_SECS)
+    runner = BootingRsync([timeout] * 100)
+    archiver = make(
+        protocol, f"nas:{target}", runner=runner, mac="00:11:22:33:44:55", wake_wait=0.1
+    )
+    assert not archiver.run_engine("v8")
+    assert all("--dry-run" in c for c in runner.calls)
+    state = read_state(protocol, "v8")
+    assert state["last_error"].endswith(
+        "not ready 0s after Wake-on-LAN: rsync timed out after 60s"
+    )
+    assert state["cursor"] is None
 
 
 def test_no_wake_without_a_mac(protocol, target, monkeypatch):

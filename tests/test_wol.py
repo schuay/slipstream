@@ -49,7 +49,7 @@ def test_wake_returns_once_the_host_listens(sent):
         server.listen()
         port = server.getsockname()[1]
         logs = []
-        assert wol.wake("00:11:22:33:44:55", "127.0.0.1", port, 5, logs.append)
+        assert wol.wake("00:11:22:33:44:55", "127.0.0.1", port, 5, logs.append) is None
     assert sent == ["00:11:22:33:44:55"] and not logs
 
 
@@ -58,11 +58,58 @@ def test_wake_resends_until_the_wait_ends_and_logs_once(sent):
         closed.bind(("127.0.0.1", 0))
         port = closed.getsockname()[1]
     logs = []
-    assert not wol.wake(
+    failure = wol.wake(
         "00:11:22:33:44:55", "127.0.0.1", port, 0.3, logs.append, interval=0.05
     )
+    assert failure.startswith("unreachable: ")
     assert len(sent) > 1
-    assert logs == [f"waiting up to 0s for 127.0.0.1:{port} to wake"]
+    assert logs == [f"waiting up to 0s for 127.0.0.1:{port}: {failure}"]
+
+
+def listening():
+    server = socket.socket()
+    server.bind(("127.0.0.1", 0))
+    server.listen()
+    return server
+
+
+def test_wake_retries_until_the_probe_succeeds(sent):
+    failures = ["Permission denied (publickey).", "connection closed"]
+    logs = []
+    with listening() as server:
+        port = server.getsockname()[1]
+        assert (
+            wol.wake(
+                "00:11:22:33:44:55",
+                "127.0.0.1",
+                port,
+                5,
+                logs.append,
+                probe=lambda: failures.pop(0) if failures else None,
+                interval=0.01,
+            )
+            is None
+        )
+    assert not failures and len(sent) == 3
+    # The port answered; the log names the failing probe, once.
+    assert logs == [
+        f"waiting up to 5s for 127.0.0.1:{port}: Permission denied (publickey)."
+    ]
+
+
+def test_wake_returns_the_last_probe_failure(sent):
+    with listening() as server:
+        port = server.getsockname()[1]
+        failure = wol.wake(
+            "00:11:22:33:44:55",
+            "127.0.0.1",
+            port,
+            0.1,
+            lambda message: None,
+            probe=lambda: f"attempt {len(sent)}",
+            interval=0.01,
+        )
+    assert len(sent) > 1 and failure == f"attempt {len(sent)}"
 
 
 def test_wake_survives_a_failed_send(monkeypatch):
@@ -75,7 +122,7 @@ def test_wake_survives_a_failed_send(monkeypatch):
         server.listen()
         port = server.getsockname()[1]
         logs = []
-        assert wol.wake("00:11:22:33:44:55", "127.0.0.1", port, 5, logs.append)
+        assert wol.wake("00:11:22:33:44:55", "127.0.0.1", port, 5, logs.append) is None
     assert logs == ["wol: network is unreachable"]
 
 

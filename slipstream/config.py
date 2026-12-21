@@ -333,7 +333,7 @@ class ArchiveConfig:
 
     ``target`` is an rsync destination (``host:/path`` or a local path).
     With ``mac`` the target host is sent Wake-on-LAN before each transfer and
-    given ``wake_wait`` seconds to accept ssh connections.
+    given ``wake_wait`` seconds to accept ssh connections and an rsync dry run.
     Without ``at`` a run starts ``every_hours`` after the last successful
     one started; with it, at ``at`` local time on the day that interval
     ends, so a late run does not push every later one back.
